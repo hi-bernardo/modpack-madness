@@ -44,6 +44,7 @@ pub enum Id {
     Principal,
     Secundario,
     App,
+    Avisar,
     Registro,
     Botao(usize),
 }
@@ -414,6 +415,9 @@ impl Tela {
         self.vazado(p, Id::Secundario, Ret(D - 120.0, 346.0, 120.0, 52.0), texto, NOITE, LA, pode);
         if e.app_velho && !e.trabalhando {
             self.link(p, Id::App, E, 412.0, Lado::Esquerda, "Atualizar este app", true);
+        } else if e.tem_modpack() {
+            let t = if e.avisar { "Avisar atualizações: sim" } else { "Avisar atualizações: não" };
+            self.link(p, Id::Avisar, E, 412.0, Lado::Esquerda, t, true);
         }
         self.link(p, Id::Registro, D, 412.0, Lado::Direita, "Ver registro", true);
     }
