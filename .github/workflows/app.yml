@@ -45,6 +45,7 @@ jobs:
       - run: |
           cargo build --locked
           ./tests/atualiza.ps1 -Exe target/debug/modpack-madness.exe -Saida "$PWD\telas"
+      - run: ./tests/aviso.ps1 -Exe "$PWD\target\debug\modpack-madness.exe" -Saida "$PWD\telas"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -106,6 +107,7 @@ jobs:
   # O comando do README, do jeito que o Win + R roda.
   comando:
     needs: publicar
+    if: ${{ !cancelled() && needs.publicar.result != 'failure' }}
     runs-on: windows-latest
     timeout-minutes: 5
     steps:
@@ -115,7 +117,9 @@ jobs:
           $c = (Select-String -Path README.md -Pattern '^\s*(powershell .+)$').Matches[0].Groups[1].Value
           if ($c.Length -gt 259) { throw "Não cabe no Executar: $($c.Length)" }
           foreach ($vez in 1, 2) {
-            Start-Process powershell -ArgumentList $c.Substring('powershell '.Length) -Wait
+            # -Wait esperaria também o app, que fica aberto.
+            $p = Start-Process powershell -ArgumentList $c.Substring('powershell '.Length) -PassThru
+            if (-not $p.WaitForExit(90000)) { throw 'O comando não terminou' }
             Start-Sleep 5
             if (@(Get-Process ModpackMadness).Count -ne 1) { throw 'O app não abriu' }
           }

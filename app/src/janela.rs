@@ -2,7 +2,7 @@
 
 use crate::estado::{arquivo_registro, e_mrpack, foi_cancelado, registrar, Acao, Aviso, Estado};
 use crate::pintor::Pintor;
-use crate::sistema;
+use crate::{notificacao, sistema};
 use crate::tela::{Ato, Id, Tela, ALTURA, FUNDO, LARGURA};
 use madness::launchers::{Launcher, INSTANCIA};
 use std::cell::RefCell;
@@ -109,6 +109,9 @@ impl App {
         match a {
             Aviso::Pacote(Ok(v)) => {
                 self.tela.festejar();
+                if self.estado.tem_modpack() {
+                    notificacao::preparar();
+                }
                 if v.is_empty() {
                     let m = "O modpack aparece aqui assim que for publicado.";
                     self.tela.avisar(&format!("{nome} instalado"), m, &[("Certo", Ato::Fechar)]);
@@ -265,6 +268,12 @@ fn clicar(id: Id) {
         }
         Id::App => {
             com(|a| a.estado.atualizar_app());
+        }
+        Id::Avisar => {
+            com(|a| {
+                a.estado.avisar = !a.estado.avisar;
+                notificacao::ligar(a.estado.avisar);
+            });
         }
         Id::Registro => {
             sistema::abrir(&arquivo_registro().to_string_lossy(), "");
@@ -522,6 +531,9 @@ unsafe fn criar(arquivo: Option<PathBuf>) -> windows::core::Result<()> {
     );
     let mut estado = Estado::carregar(arquivo);
     estado.consultar();
+    if estado.tem_modpack() {
+        notificacao::preparar();
+    }
     let app = App {
         janela: h,
         pintor: Pintor::novo(h)?,
