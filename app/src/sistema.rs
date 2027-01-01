@@ -184,9 +184,18 @@ pub fn trocar_app(novo: &Path) -> Res<PathBuf> {
     Ok(eu)
 }
 
+/// O app antigo pode levar alguns segundos para terminar de fechar e soltar o arquivo.
 pub fn limpar_app_antigo() {
-    if let Ok(eu) = std::env::current_exe() {
-        let _ = std::fs::remove_file(eu.with_extension("antigo"));
+    let Some(velho) = std::env::current_exe().ok().map(|eu| eu.with_extension("antigo")) else { return };
+    if velho.exists() {
+        std::thread::spawn(move || {
+            for _ in 0..30 {
+                if std::fs::remove_file(&velho).is_ok() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+        });
     }
 }
 
