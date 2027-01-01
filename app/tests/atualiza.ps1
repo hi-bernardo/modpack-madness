@@ -21,7 +21,8 @@ function Foto($nome) {
   [System.Drawing.Graphics]::FromImage($i).CopyFromScreen(0, 0, 0, 0, $i.Size); $i.Save("$Saida\$nome.png")
 }
 try {
-  Start-Sleep 2
+  # Na máquina do GitHub o servidor pode demorar a subir.
+  Invoke-WebRequest "$base/api.json" -MaximumRetryCount 20 -RetryIntervalSec 1 | Out-Null
   $app = Start-Process $eu -PassThru; Start-Sleep 5; Foto 'atualiza-1-antes'
   # Pelo teclado: o foco anda por todos os controles até o link do app.
   foreach ($n in 1..5) { [System.Windows.Forms.SendKeys]::SendWait('{TAB}'); Start-Sleep -Milliseconds 200 }
