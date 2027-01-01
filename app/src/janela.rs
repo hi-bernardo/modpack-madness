@@ -36,7 +36,6 @@ struct App {
     estado: Estado,
     barra_de_tarefas: Option<ITaskbarList3>,
     ultimo: Instant,
-    ativa: bool,
     /// Intervalo atual do timer, em ms. Zero é parado.
     intervalo: u32,
 }
@@ -57,7 +56,10 @@ fn erro_fatal(s: &str) {
 
 impl App {
     fn dpi(&self) -> f32 {
-        unsafe { GetDpiForWindow(self.janela) }.max(96) as f32
+        // Sai da largura da janela porque, em tela pequena com escala alta, ela encolhe para caber.
+        let mut r = RECT::default();
+        let _ = unsafe { GetClientRect(self.janela, &mut r) };
+        r.right.max(1) as f32 * 96.0 / LARGURA
     }
 
     fn ritmo(&mut self, ms: u32) {
@@ -93,12 +95,10 @@ impl App {
         if let Err(e) = pintor.quadro(dpi, || seguir = tela.pintar(pintor, estado, dt)) {
             registrar(&format!("desenho: {e}"));
         }
-        // Parada e sem foco, a janela não gasta nada.
-        let ambiente = self.ativa && self.tela.animar;
-        self.ritmo(match (seguir && self.tela.animar, ambiente, esperando) {
-            (true, ..) => 15,
-            (_, true, _) => 33,
-            (_, _, true) => 200,
+        // Sem nada mudando, o timer para e a janela não gasta nada.
+        self.ritmo(match (seguir && self.tela.animar, esperando) {
+            (true, _) => 15,
+            (_, true) => 100,
             _ => 0,
         });
         aviso
@@ -210,7 +210,7 @@ fn jogar() {
     let Some((janela, l, exe)) = com(|a| (a.janela, a.estado.launcher, a.estado.atual().exe.clone())) else { return };
     let Some(exe) = exe else { return comecar(false, false) };
     let args = if l == Launcher::Prism { format!("--launch {INSTANCIA}") } else { String::new() };
-    registrar(&format!("jogar: {} {args}", exe.display()));
+    registrar(&format!("jogar: {} {args}", l.nome()));
     if sistema::abrir(&exe.to_string_lossy(), &args) {
         let _ = unsafe { DestroyWindow(janela) };
     } else {
@@ -399,7 +399,6 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, l: LPARAM) -> LRES
         WM_ACTIVATE => {
             let ativa = wp.0 & 0xffff != 0;
             com(|a| {
-                a.ativa = ativa;
                 // O jogador pode ter instalado um launcher enquanto isso.
                 if ativa && !a.estado.trabalhando {
                     a.estado.olhar_pc();
@@ -500,12 +499,14 @@ unsafe fn criar(arquivo: Option<PathBuf>) -> windows::core::Result<()> {
     )?;
     // Agora que dá para saber o DPI do monitor, acerta o tamanho e centraliza.
     let dpi = GetDpiForWindow(h).max(96);
-    let px = |v: f32| (v * dpi as f32 / 96.0).round() as i32;
+    let mut area = RECT::default();
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut area as *mut _ as _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0))?;
+    // 40 é a folga para a barra de título.
+    let cabe = ((area.bottom - area.top) as f32 / (ALTURA + 40.0)).min((area.right - area.left) as f32 / LARGURA);
+    let px = |v: f32| (v * (dpi as f32 / 96.0).min(cabe)).round() as i32;
     let mut r = RECT { left: 0, top: 0, right: px(LARGURA), bottom: px(ALTURA) };
     AdjustWindowRectExForDpi(&mut r, ESTILO, false, WINDOW_EX_STYLE(0), dpi)?;
     let (larg, alt) = (r.right - r.left, r.bottom - r.top);
-    let mut area = RECT::default();
-    SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut area as *mut _ as _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0))?;
     let x = area.left + (area.right - area.left - larg) / 2;
     let y = (area.top + (area.bottom - area.top - alt) / 2).max(area.top);
     SetWindowPos(h, None, x, y, larg, alt, SWP_NOZORDER)?;
@@ -528,7 +529,6 @@ unsafe fn criar(arquivo: Option<PathBuf>) -> windows::core::Result<()> {
         estado,
         barra_de_tarefas: CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER).ok(),
         ultimo: Instant::now(),
-        ativa: true,
         intervalo: 0,
     };
     APP.with(|a| *a.borrow_mut() = Some(app));

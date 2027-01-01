@@ -52,7 +52,7 @@ pub enum Lado {
 struct Recursos {
     alvo: ID2D1HwndRenderTarget,
     pincel: ID2D1SolidColorBrush,
-    logo: ID2D1Bitmap,
+    lhama: ID2D1Bitmap,
 }
 
 pub struct Pintor {
@@ -65,7 +65,7 @@ pub struct Pintor {
     pub opacidade: Cell<f32>,
 }
 
-const LOGO: &[u8; 64 * 64 * 4] = include_bytes!("../recursos/logo.bgra");
+pub const LHAMA: &[u8; 64 * 64 * 4] = include_bytes!("../recursos/lhama.bgra");
 
 impl Pintor {
     pub fn novo(janela: HWND) -> Result<Pintor> {
@@ -99,9 +99,9 @@ impl Pintor {
             )?;
             alvo.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             let pincel = alvo.CreateSolidColorBrush(&cor(Cor(0, 1.0), 1.0), None)?;
-            let logo = alvo.CreateBitmap(
+            let lhama = alvo.CreateBitmap(
                 D2D_SIZE_U { width: 64, height: 64 },
-                Some(LOGO.as_ptr() as _),
+                Some(LHAMA.as_ptr() as _),
                 64 * 4,
                 &D2D1_BITMAP_PROPERTIES {
                     pixelFormat: D2D1_PIXEL_FORMAT {
@@ -112,7 +112,7 @@ impl Pintor {
                     dpiY: 96.0,
                 },
             )?;
-            Ok(Recursos { alvo, pincel, logo })
+            Ok(Recursos { alvo, pincel, lhama })
         }
     }
 
@@ -146,99 +146,23 @@ impl Pintor {
         }
     }
 
-    pub fn caixa(&self, r: Ret, raio: f32, c: Cor) {
-        let rr = D2D1_ROUNDED_RECT { rect: r.d2d(), radiusX: raio, radiusY: raio };
-        self.com(c, |a, p| unsafe { a.FillRoundedRectangle(&rr, p) });
+    pub fn caixa(&self, r: Ret, c: Cor) {
+        self.com(c, |a, p| unsafe { a.FillRectangle(&r.d2d(), p) });
     }
 
-    pub fn borda(&self, r: Ret, raio: f32, largura: f32, c: Cor) {
-        let rr = D2D1_ROUNDED_RECT { rect: r.crescer(-largura / 2.0).d2d(), radiusX: raio, radiusY: raio };
-        self.com(c, |a, p| unsafe { a.DrawRoundedRectangle(&rr, p, largura, None) });
+    /// Contorno desenhado para dentro do retângulo.
+    pub fn borda(&self, r: Ret, l: f32, c: Cor) {
+        self.caixa(Ret(r.0, r.1, r.2, l), c);
+        self.caixa(Ret(r.0, r.1 + r.3 - l, r.2, l), c);
+        self.caixa(Ret(r.0, r.1 + l, l, r.3 - 2.0 * l), c);
+        self.caixa(Ret(r.0 + r.2 - l, r.1 + l, l, r.3 - 2.0 * l), c);
     }
 
-    pub fn circulo(&self, x: f32, y: f32, raio: f32, c: Cor) {
-        let e = D2D1_ELLIPSE { point: ponto(x, y), radiusX: raio, radiusY: raio };
-        self.com(c, |a, p| unsafe { a.FillEllipse(&e, p) });
-    }
-
-    pub fn linhas(&self, pontos: &[(f32, f32)], largura: f32, c: Cor) {
-        self.com(c, |a, p| {
-            for d in pontos.windows(2) {
-                unsafe { a.DrawLine(ponto(d[0].0, d[0].1), ponto(d[1].0, d[1].1), p, largura, None) };
-            }
-        });
-    }
-
-    pub fn poligono(&self, pontos: &[(f32, f32)], c: Cor) {
-        let forma = || -> Result<ID2D1PathGeometry> {
-            unsafe {
-                let g = self.fabrica.CreatePathGeometry()?;
-                let s = g.Open()?;
-                s.BeginFigure(ponto(pontos[0].0, pontos[0].1), D2D1_FIGURE_BEGIN_FILLED);
-                for p in &pontos[1..] {
-                    s.AddLine(ponto(p.0, p.1));
-                }
-                s.EndFigure(D2D1_FIGURE_END_CLOSED);
-                s.Close()?;
-                Ok(g)
-            }
-        };
-        if let Ok(g) = forma() {
-            self.com(c, |a, p| unsafe { a.FillGeometry(&g, p, None) });
-        }
-    }
-
-    fn paradas(&self, a: &ID2D1HwndRenderTarget, cores: &[(f32, Cor)]) -> Result<ID2D1GradientStopCollection> {
-        let v: Vec<_> = cores
-            .iter()
-            .map(|(p, c)| D2D1_GRADIENT_STOP { position: *p, color: cor(*c, self.opacidade.get()) })
-            .collect();
-        unsafe { a.CreateGradientStopCollection(&v, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) }
-    }
-
-    /// Caixa com degradê de `de` (ponto inicial) até `ate` (ponto final).
-    pub fn degrade(&self, r: Ret, raio: f32, de: (f32, f32), ate: (f32, f32), cores: &[(f32, Cor)]) {
-        let rr = D2D1_ROUNDED_RECT { rect: r.d2d(), radiusX: raio, radiusY: raio };
-        self.com(Cor(0, 0.0), |a, _| unsafe {
-            let Ok(paradas) = self.paradas(a, cores) else { return };
-            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                startPoint: ponto(de.0, de.1),
-                endPoint: ponto(ate.0, ate.1),
-            };
-            if let Ok(b) = a.CreateLinearGradientBrush(&props, None, &paradas) {
-                a.FillRoundedRectangle(&rr, &b);
-            }
-        });
-    }
-
-    /// Mancha de luz redonda que some nas bordas.
-    pub fn brilho(&self, x: f32, y: f32, raio: f32, c: Cor) {
-        self.com(Cor(0, 0.0), |a, _| unsafe {
-            let Ok(paradas) = self.paradas(a, &[(0.0, c), (1.0, Cor(c.0, 0.0))]) else { return };
-            let props = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
-                center: ponto(x, y),
-                gradientOriginOffset: ponto(0.0, 0.0),
-                radiusX: raio,
-                radiusY: raio,
-            };
-            if let Ok(b) = a.CreateRadialGradientBrush(&props, None, &paradas) {
-                a.FillEllipse(&D2D1_ELLIPSE { point: ponto(x, y), radiusX: raio, radiusY: raio }, &b);
-            }
-        });
-    }
-
-    pub fn logo(&self, r: Ret, raio: f32) {
-        if let Some(rec) = self.recursos.borrow().as_ref() {
-            unsafe {
-                let props = D2D1_BRUSH_PROPERTIES {
-                    opacity: self.opacidade.get(),
-                    transform: Matrix3x2 { M11: r.2 / 64.0, M12: 0.0, M21: 0.0, M22: r.3 / 64.0, M31: r.0, M32: r.1 },
-                };
-                if let Ok(b) = rec.alvo.CreateBitmapBrush(&rec.logo, None, Some(&props)) {
-                    let rr = D2D1_ROUNDED_RECT { rect: r.d2d(), radiusX: raio, radiusY: raio };
-                    rec.alvo.FillRoundedRectangle(&rr, &b);
-                }
-            }
+    /// Recorte do desenho da lhama, em pixels dele, ampliado sem borrar.
+    pub fn lhama(&self, de: Ret, para: Ret) {
+        if let Some(r) = self.recursos.borrow().as_ref() {
+            let modo = D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR;
+            unsafe { r.alvo.DrawBitmap(&r.lhama, Some(&para.d2d()), 1.0, modo, Some(&de.d2d())) };
         }
     }
 
@@ -256,7 +180,7 @@ impl Pintor {
         }
         let f = unsafe {
             let f = self.escrita.CreateTextFormat(
-                w!("Segoe UI"),
+                w!("Bahnschrift"),
                 None,
                 DWRITE_FONT_WEIGHT(peso),
                 DWRITE_FONT_STYLE_NORMAL,
@@ -312,10 +236,6 @@ impl Pintor {
         };
         medida().unwrap_or((0.0, 0.0))
     }
-}
-
-fn ponto(x: f32, y: f32) -> D2D_POINT_2F {
-    D2D_POINT_2F { x, y }
 }
 
 fn cor(c: Cor, opacidade: f32) -> D2D1_COLOR_F {
