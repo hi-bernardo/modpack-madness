@@ -1,6 +1,6 @@
 //! Estado do app e os trabalhos que rodam fora da janela.
 
-use crate::sistema;
+use crate::{notificacao, sistema};
 use madness::instalar::{gravar_arquivo, Manifesto};
 use madness::launchers::{Fonte, Launcher, Trabalho, MAVEN};
 use madness::pacote::{self, Publicado, Versao};
@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 /// Endereço das releases. Só a compilação de teste aceita outro, com http simples.
-fn consulta() -> (Res<Rede>, String) {
+pub fn consulta() -> (Res<Rede>, String) {
     match std::env::var("MADNESS_API") {
         Ok(api) if cfg!(debug_assertions) => (Rede::para_teste(), api),
         _ => (Rede::nova(), pacote::API.into()),
@@ -80,6 +80,8 @@ pub struct Estado {
     pub situacao: [Situacao; 2],
     pub consulta: Option<Res<Publicado>>,
     pub app_velho: bool,
+    /// O jogador quer o aviso do Windows quando sair versão nova.
+    pub avisar: bool,
     /// Um .mrpack arrastado para o app, para testar antes de publicar.
     pub arquivo: Option<PathBuf>,
     pub trabalhando: bool,
@@ -114,6 +116,7 @@ impl Estado {
             situacao: Default::default(),
             consulta: None,
             app_velho: false,
+            avisar: notificacao::ligado(),
             arquivo,
             trabalhando: false,
             prog: Arc::default(),
@@ -183,6 +186,10 @@ impl Estado {
 
     pub fn publicado(&self) -> Option<&Versao> {
         self.consulta.as_ref()?.as_ref().ok()?.pacote.as_ref()
+    }
+
+    pub fn tem_modpack(&self) -> bool {
+        self.situacao.iter().any(|s| s.versao.is_some())
     }
 
     pub fn tem_pacote(&self) -> bool {

@@ -73,11 +73,19 @@ try {
   if (-not $p.HasExited) { throw 'Dois apps abertos ao mesmo tempo' }
   $app.Refresh(); $cpu = $app.TotalProcessorTime; Start-Sleep 5; $app.Refresh()
   "CPU com a janela em foco: {0:P1} de um núcleo; memória {1:N0} MB" -f (($app.TotalProcessorTime - $cpu).TotalSeconds / 5), ($app.PrivateMemorySize64 / 1MB)
+  # O pacote do teste é velho perto do publicado: primeiro atualiza, depois joga.
   Clicar 400 370
+  foreach ($n in 1..240) {
+    if ($app.HasExited -or @(Select-String -Path $registro -SimpleMatch 'fim: ').Count -gt 1) { break }
+    if ($n -gt 10 -and @(Select-String -Path $registro -SimpleMatch 'instalar: ').Count -lt 2) { break }
+    Start-Sleep 1
+  }
+  if (-not $app.HasExited) { Start-Sleep 3; Foto '6-atualizado'; Clicar 400 370 }
   if (-not $app.WaitForExit(15000)) { Foto 'travado'; throw 'O app não fechou ao jogar' }
-  Start-Sleep 20; Foto '6-launcher'
+  Start-Sleep 20; Foto '7-launcher'
   $nome = if ($Launcher -eq 'sk') { 'sklauncher|javaw' } else { 'prismlauncher' }
   if (-not (Get-Process | Where-Object Name -match $nome)) { throw 'O launcher não abriu' }
+  if (-not (Get-ScheduledTask ModpackMadness -ErrorAction Ignore)) { throw 'O aviso de atualização não foi agendado' }
 } finally {
   Get-Content $registro -ErrorAction Ignore
   if ($Launcher -eq 'prism') { Get-ChildItem "$env:APPDATA\PrismLauncher\logs" -ErrorAction Ignore | Select-Object -First 1 | Get-Content -Tail 40 }

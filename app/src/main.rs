@@ -5,6 +5,8 @@ mod estado;
 #[cfg(windows)]
 mod janela;
 #[cfg(windows)]
+mod notificacao;
+#[cfg(windows)]
 mod pintor;
 #[cfg(windows)]
 mod sistema;
@@ -13,7 +15,11 @@ mod tela;
 
 fn main() {
     #[cfg(windows)]
-    janela::abrir();
+    if std::env::args().nth(1).as_deref() == Some("--verificar") {
+        notificacao::verificar();
+    } else {
+        janela::abrir();
+    }
     #[cfg(not(windows))]
     eprintln!("Este app é só para Windows.");
 }
