@@ -15,6 +15,10 @@ $base = 'http://127.0.0.1:8766'
 $srv = Start-Process python -ArgumentList '-m', 'http.server', '8766', '--bind', '127.0.0.1', '--directory', "`"$dir`"" -PassThru -WindowStyle Hidden
 $registro = "$env:LOCALAPPDATA\ModpackMadness\registro.txt"
 Remove-Item $registro -ErrorAction Ignore
+function Foto($nome) {
+  $i = New-Object System.Drawing.Bitmap 1024, 768
+  [System.Drawing.Graphics]::FromImage($i).CopyFromScreen(0, 0, 0, 0, $i.Size); $i.Save("$Saida\$nome.png")
+}
 function Tarefa { Get-ScheduledTask ModpackMadness -ErrorAction Ignore }
 function Verificar {
   $p = Start-Process $eu -ArgumentList '--verificar' -PassThru
@@ -30,6 +34,7 @@ try {
   $app = Start-Process $eu -PassThru
   foreach ($n in 1..20) { if (-not (Tarefa)) { Start-Sleep 1 } }
   if (-not (Tarefa)) { throw 'Não agendou' }
+  Start-Sleep 2; Foto 'aviso-ligado'
   Stop-Process -Id $app.Id; $app.WaitForExit()
 
   # Pelo Agendador, com o GitHub de verdade.
@@ -41,10 +46,11 @@ try {
   $env:MADNESS_API = "$base/api.json"
   Remove-Item $registro -ErrorAction Ignore
   Verificar
-  Add-Type -AssemblyName System.Drawing
-  $i = New-Object System.Drawing.Bitmap 1024, 768
-  [System.Drawing.Graphics]::FromImage($i).CopyFromScreen(0, 0, 0, 0, $i.Size); $i.Save("$Saida\aviso.png")
-  "Avisos no Windows: $(Avisos)"
+  # O Windows do CI está em "não perturbe": o aviso fica na central, aberta com Win + N.
+  Add-Type 'using System; using System.Runtime.InteropServices; public class T { [DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, UIntPtr e); }'
+  foreach ($k in @(0x5B, 0), @(0x4E, 0), @(0x4E, 2), @(0x5B, 2)) { [T]::keybd_event($k[0], 0, $k[1], [UIntPtr]::Zero) }
+  Start-Sleep 4; Foto 'aviso'
+  if ("$(Avisos)" -ne '1') { throw 'O aviso não chegou ao Windows' }
   Verificar
   $n = @(Select-String -Path $registro -SimpleMatch 'aviso: saiu v2.1').Count
   if ($n -ne 1) { throw "Avisou $n vezes" }
