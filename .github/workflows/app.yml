@@ -46,11 +46,6 @@ jobs:
           cargo build --locked
           ./tests/atualiza.ps1 -Exe target/debug/modpack-madness.exe -Saida "$PWD\telas"
       - run: ./tests/aviso.ps1 -Exe "$PWD\target\debug\modpack-madness.exe" -Saida "$PWD\telas"
-      - name: TEMPORARIO
-        if: always()
-        run: |
-          Add-Type -AssemblyName System.Drawing
-          foreach ($f in 'aviso','aviso-ligado') { $i=[Drawing.Image]::FromFile("$PWD\telas\$f.png"); $m=New-Object IO.MemoryStream; $i.Save($m,[Drawing.Imaging.ImageFormat]::Jpeg); "@@INI $f"; [Convert]::ToBase64String($m.ToArray()) -split '(.{2000})' | ? {$_}; "@@FIM" }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
