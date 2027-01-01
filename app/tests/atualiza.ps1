@@ -30,6 +30,7 @@ try {
   if (-not $app.WaitForExit(20000)) { Foto 'atualiza-travado'; throw 'O app antigo não fechou' }
   Start-Sleep 6; Foto 'atualiza-3-depois'
   if ((Get-FileHash $eu -Algorithm SHA256).Hash.ToLower() -ne $hash) { throw 'O app não foi trocado' }
+  foreach ($n in 1..20) { if (Test-Path "$dir\ModpackMadness.antigo") { Start-Sleep 1 } }
   if (Test-Path "$dir\ModpackMadness.antigo") { throw 'O app antigo não foi apagado' }
   $p = @(Get-Process ModpackMadness); if ($p.Count -ne 1) { throw "Apps abertos: $($p.Count)" }
   'Atualizou e reabriu.'
