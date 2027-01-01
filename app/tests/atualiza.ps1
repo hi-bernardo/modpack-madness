@@ -22,7 +22,7 @@ function Foto($nome) {
 }
 try {
   # Na máquina do GitHub o servidor pode demorar a subir.
-  Invoke-WebRequest "$base/api.json" -MaximumRetryCount 20 -RetryIntervalSec 1 | Out-Null
+  foreach ($n in 1..30) { try { Invoke-WebRequest "$base/api.json" -TimeoutSec 5 | Out-Null; break } catch { Start-Sleep 1 } }
   $app = Start-Process $eu -PassThru; Start-Sleep 5; Foto 'atualiza-1-antes'
   # Pelo teclado: o foco anda por todos os controles até o link do app.
   foreach ($n in 1..5) { [System.Windows.Forms.SendKeys]::SendWait('{TAB}'); Start-Sleep -Milliseconds 200 }
