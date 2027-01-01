@@ -1,0 +1,98 @@
+name: App
+
+on:
+  pull_request:
+    paths: ["app/**", ".github/workflows/app.yml"]
+  push:
+    branches: [main]
+    paths: ["app/**", ".github/workflows/app.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    working-directory: app
+
+jobs:
+  compilar:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          cargo build --release --locked
+          Copy-Item target/release/modpack-madness.exe ModpackMadness.exe
+          Get-Item ModpackMadness.exe | Select-Object Length
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ModpackMadness
+          path: app/ModpackMadness.exe
+
+  # Testes normais e a instalação do modpack inteiro nos dois launchers.
+  testes:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --locked -- --include-ignored --nocapture
+
+      - run: |
+          cargo build --locked
+          ./tests/atualiza.ps1 -Exe target/debug/modpack-madness.exe -Saida "$PWD\telas"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: telas-atualiza
+          path: app/telas
+          if-no-files-found: ignore
+
+  # Usa a janela como um jogador num PC sem launcher nenhum.
+  janela:
+    needs: compilar
+    runs-on: windows-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        launcher: [prism, sk]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ModpackMadness
+          path: app
+      - run: ./tests/tela.ps1 -Exe "$PWD\ModpackMadness.exe" -Launcher ${{ matrix.launcher }} -Saida "$PWD\telas"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: telas-${{ matrix.launcher }}
+          path: app/telas
+
+  # Mantém um link fixo para o .exe. Não vira a "latest", que é do modpack,
+  # e não dispara o aviso do Discord, porque é criada com o GITHUB_TOKEN.
+  publicar:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: [compilar, testes, janela]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        working-directory: .
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ModpackMadness
+      - run: |
+          gh release view app >/dev/null 2>&1 || gh release create app --latest=false --target "$GITHUB_SHA" \
+            --title "App Modpack Madness" --notes "Instala e atualiza o modpack no Prism Launcher e no SKLauncher."
+          gh release upload app ModpackMadness.exe --clobber

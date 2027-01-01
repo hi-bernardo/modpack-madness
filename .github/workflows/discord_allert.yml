@@ -19,8 +19,8 @@ jobs:
             
             ${{ github.event.release.body }}
 
-            Rode o script no seu PC para aplicar a nova versão sem perder seus mundos!
-            *(Perdeu o comando de instalação? Vá no canal <#1509759760587554970>)*
+            Abra o **Modpack Madness** no seu PC e clique em **Atualizar**. Seus mundos ficam como estão!
+            *(Ainda não tem o app? [Baixe aqui](https://github.com/hi-bernardo/modpack-madness/releases/download/app/ModpackMadness.exe))*
 
             🔗 **Download e Detalhes:** 
             ${{ github.event.release.html_url }}
