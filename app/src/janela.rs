@@ -245,6 +245,10 @@ impl App {
                     Ok(_) => self.arquivo = None,
                     Err(e) => erro = Some(e),
                 }
+                // Com um arquivo arrastado dá para instalar antes de a consulta terminar.
+                if self.consulta.is_none() {
+                    self.consultar();
+                }
             }
         }
         self.redesenhar();
