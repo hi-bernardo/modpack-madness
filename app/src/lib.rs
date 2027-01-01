@@ -1,5 +1,6 @@
 //! Lógica do instalador/atualizador, separada da janela para poder ser testada.
 
+pub mod aviso;
 pub mod instalar;
 pub mod java;
 pub mod launchers;
