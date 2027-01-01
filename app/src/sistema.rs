@@ -1,21 +1,28 @@
-//! O que depende do Windows: pastas, memória, processos e executáveis.
+//! O que depende do Windows: pastas, memória, processos, executáveis e diálogos.
 
 use madness::launchers::Launcher;
+use madness::{obter_launcher, Res};
 use std::path::{Path, PathBuf};
-use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
-use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
-use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-use windows_sys::Win32::UI::Shell::ShellExecuteW;
-use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::core::{w, HSTRING, PCWSTR};
+use windows::Win32::Foundation::{CloseHandle, HWND};
+use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+use windows::Win32::System::Com::*;
+use windows::Win32::System::Diagnostics::ToolHelp::*;
+use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE};
+use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOWNORMAL};
 use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 use winreg::RegKey;
 
-pub fn largo(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain([0]).collect()
-}
-
 pub fn pasta(variavel: &str) -> PathBuf {
     std::env::var_os(variavel).map(PathBuf::from).unwrap_or_default()
+}
+
+/// Onde o app guarda configuração, Java, registro e downloads.
+pub fn pasta_do_app() -> PathBuf {
+    pasta("LOCALAPPDATA").join("ModpackMadness")
 }
 
 pub fn dados_padrao(l: Launcher) -> PathBuf {
@@ -26,12 +33,18 @@ pub fn dados_padrao(l: Launcher) -> PathBuf {
 }
 
 pub fn ram_mb() -> u64 {
-    unsafe {
-        let mut m: MEMORYSTATUSEX = std::mem::zeroed();
-        m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
-        GlobalMemoryStatusEx(&mut m);
-        m.ullTotalPhys / 1_048_576
-    }
+    let mut m = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    // Sem a resposta, fica o valor para PC fraco.
+    let _ = unsafe { GlobalMemoryStatusEx(&mut m) };
+    m.ullTotalPhys / 1_048_576
+}
+
+/// Espaço livre no disco de `caminho`, mesmo que a pasta ainda não exista.
+pub fn livre(caminho: &Path) -> Option<u64> {
+    let existe = caminho.ancestors().find(|p| p.is_dir())?;
+    let mut bytes = 0;
+    unsafe { GetDiskFreeSpaceExW(&HSTRING::from(existe), Some(&mut bytes), None, None) }.ok()?;
+    Some(bytes)
 }
 
 /// Um launcher aberto pode regravar a configuração por cima da nossa.
@@ -41,20 +54,16 @@ pub fn aberto(l: Launcher) -> bool {
         Launcher::Sk => "sklauncher.exe",
     };
     unsafe {
-        let foto = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if foto == INVALID_HANDLE_VALUE {
-            return false;
-        }
-        let mut p: PROCESSENTRY32W = std::mem::zeroed();
-        p.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let Ok(foto) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return false };
+        let mut p = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
         let mut achou = false;
-        let mut mais = Process32FirstW(foto, &mut p);
-        while mais != 0 && !achou {
+        let mut mais = Process32FirstW(foto, &mut p).is_ok();
+        while mais && !achou {
             let fim = p.szExeFile.iter().position(|c| *c == 0).unwrap_or(p.szExeFile.len());
             achou = String::from_utf16_lossy(&p.szExeFile[..fim]).eq_ignore_ascii_case(alvo);
-            mais = Process32NextW(foto, &mut p);
+            mais = Process32NextW(foto, &mut p).is_ok();
         }
-        CloseHandle(foto);
+        let _ = CloseHandle(foto);
         achou
     }
 }
@@ -77,12 +86,12 @@ pub fn executavel(l: Launcher, dados: &Path) -> Option<PathBuf> {
 }
 
 fn no_registro(programa: &str, exe: &str) -> Option<PathBuf> {
-    const RAMOS: [(winreg::HKEY, &str); 3] = [
+    let ramos = [
         (HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Uninstall"),
         (HKEY_LOCAL_MACHINE, r"Software\Microsoft\Windows\CurrentVersion\Uninstall"),
         (HKEY_LOCAL_MACHINE, r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
     ];
-    for (raiz, ramo) in RAMOS {
+    for (raiz, ramo) in ramos {
         let Ok(chave) = RegKey::predef(raiz).open_subkey(ramo) else { continue };
         for sub in chave.enum_keys().flatten().filter_map(|n| chave.open_subkey(n).ok()) {
             let nome: String = sub.get_value("DisplayName").unwrap_or_default();
@@ -90,9 +99,13 @@ fn no_registro(programa: &str, exe: &str) -> Option<PathBuf> {
                 continue;
             }
             let pasta: String = sub.get_value("InstallLocation").unwrap_or_default();
-            let caminho = Path::new(pasta.trim_matches('"')).join(exe);
-            if caminho.is_absolute() && caminho.is_file() {
-                return Some(caminho);
+            let icone: String = sub.get_value("DisplayIcon").unwrap_or_default();
+            let icone = PathBuf::from(icone.split(',').next().unwrap_or("").trim_matches('"'));
+            for c in [Path::new(pasta.trim_matches('"')).join(exe), icone] {
+                let certo = c.file_name().is_some_and(|n| n.eq_ignore_ascii_case(exe));
+                if certo && c.is_absolute() && c.is_file() {
+                    return Some(c);
+                }
             }
         }
     }
@@ -101,16 +114,106 @@ fn no_registro(programa: &str, exe: &str) -> Option<PathBuf> {
 
 /// Abre um programa, atalho, pasta ou página. Devolve se deu certo.
 pub fn abrir(alvo: &str, argumentos: &str) -> bool {
-    let (op, alvo, args) = (largo("open"), largo(alvo), largo(argumentos));
     let r = unsafe {
-        ShellExecuteW(
-            std::ptr::null_mut(),
-            op.as_ptr(),
-            alvo.as_ptr(),
-            args.as_ptr(),
-            std::ptr::null(),
-            SW_SHOWNORMAL,
-        )
+        ShellExecuteW(None, w!("open"), &HSTRING::from(alvo), &HSTRING::from(argumentos), None, SW_SHOWNORMAL)
     };
-    r as usize > 32
+    r.0 as usize > 32
+}
+
+/// Roda o instalador do launcher sem janelas e espera terminar. O Windows pede
+/// permissão ao jogador se o instalador precisar.
+pub fn instalar_launcher(l: Launcher, instalador: &Path) -> Res<PathBuf> {
+    let (arquivo, args) = (HSTRING::from(instalador), HSTRING::from(l.argumentos_silenciosos()));
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        lpVerb: w!("open"),
+        lpFile: PCWSTR(arquivo.as_ptr()),
+        lpParameters: PCWSTR(args.as_ptr()),
+        nShow: SW_HIDE.0,
+        ..Default::default()
+    };
+    let mut codigo = 0;
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        ShellExecuteExW(&mut info).map_err(|e| {
+            if e.code().0 as u32 & 0xffff == 1223 {
+                "A permissão para instalar foi recusada.".to_string()
+            } else {
+                format!("O instalador do {} não abriu ({}).", l.nome(), e.message())
+            }
+        })?;
+        if !info.hProcess.is_invalid() {
+            WaitForSingleObject(info.hProcess, INFINITE);
+            let _ = GetExitCodeProcess(info.hProcess, &mut codigo);
+            let _ = CloseHandle(info.hProcess);
+        }
+    }
+    // Alguns instaladores terminam um pouco antes de os arquivos aparecerem.
+    for _ in 0..20 {
+        if let Some(exe) = executavel(l, &dados_padrao(l)) {
+            let _ = std::fs::remove_file(instalador);
+            return Ok(exe);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    Err(format!("O {} não foi instalado (código {codigo}). Tente pelo site: {}", l.nome(), l.site()))
+}
+
+/// Baixa e instala o launcher, se ele ainda não estiver no PC.
+pub fn garantir_launcher(rede: &madness::rede::Rede, l: Launcher, prog: &madness::Progresso) -> Res<PathBuf> {
+    if let Some(exe) = executavel(l, &dados_padrao(l)) {
+        return Ok(exe);
+    }
+    let instalador = obter_launcher::baixar(rede, obter_launcher::API, l, &pasta_do_app(), prog)?;
+    prog.etapa(&format!("Instalando o {}…", l.nome()), 0);
+    instalar_launcher(l, &instalador)
+}
+
+/// Troca o próprio executável pelo `novo`. O antigo é apagado na próxima abertura.
+pub fn trocar_app(novo: &Path) -> Res<PathBuf> {
+    let eu = std::env::current_exe().map_err(|e| format!("Não achei o próprio app ({e})"))?;
+    let velho = eu.with_extension("antigo");
+    let _ = std::fs::remove_file(&velho);
+    let erro = |e| madness::erro_arquivo("trocar", &eu, e);
+    std::fs::rename(&eu, &velho).map_err(erro)?;
+    if let Err(e) = std::fs::copy(novo, &eu) {
+        let _ = std::fs::rename(&velho, &eu);
+        return Err(erro(e));
+    }
+    Ok(eu)
+}
+
+pub fn limpar_app_antigo() {
+    if let Ok(eu) = std::env::current_exe() {
+        let _ = std::fs::remove_file(eu.with_extension("antigo"));
+    }
+}
+
+pub fn escolher_pasta(dono: HWND, titulo: &str) -> Option<PathBuf> {
+    escolher(dono, titulo, true)
+}
+
+pub fn escolher_programa(dono: HWND, titulo: &str) -> Option<PathBuf> {
+    escolher(dono, titulo, false)
+}
+
+fn escolher(dono: HWND, titulo: &str, pastas: bool) -> Option<PathBuf> {
+    unsafe {
+        let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        d.SetTitle(&HSTRING::from(titulo)).ok()?;
+        let base = d.GetOptions().ok()? | FOS_FORCEFILESYSTEM;
+        if pastas {
+            d.SetOptions(base | FOS_PICKFOLDERS).ok()?;
+        } else {
+            // Sem seguir atalhos: o .lnk escolhido já serve para abrir.
+            d.SetOptions(base | FOS_FILEMUSTEXIST | FOS_NODEREFERENCELINKS).ok()?;
+            d.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("Programas"), pszSpec: w!("*.exe;*.lnk;*.jar") }]).ok()?;
+        }
+        d.Show(dono).ok()?;
+        let nome = d.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let s = nome.to_string().ok();
+        CoTaskMemFree(Some(nome.0 as _));
+        s.map(PathBuf::from)
+    }
 }

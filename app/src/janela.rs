@@ -1,501 +1,538 @@
-//! Janela nativa do Windows. O trabalho roda em outra thread e um timer
-//! atualiza a tela, então a janela nunca trava.
+//! Janela, mouse, teclado e o que cada clique faz.
 
-use crate::sistema::{self, largo};
-use madness::instalar::{gravar_arquivo, Manifesto};
-use madness::launchers::{Fonte, Launcher, Trabalho, INSTANCIA, MAVEN};
-use madness::pacote::{self, Versao};
-use madness::rede::Rede;
-use madness::{java, Progresso, Res};
-use serde_json::{json, Value};
+use crate::estado::{arquivo_registro, e_mrpack, foi_cancelado, registrar, Acao, Aviso, Estado};
+use crate::pintor::Pintor;
+use crate::sistema;
+use crate::tela::{Ato, Id, Tela, ALTURA, FUNDO, LARGURA};
+use madness::launchers::{Launcher, INSTANCIA};
 use std::cell::RefCell;
-use std::path::{Path, PathBuf};
-use std::ptr::{null, null_mut};
-use std::sync::atomic::Ordering::Relaxed;
-use std::sync::mpsc::{channel, Receiver};
-use std::sync::Arc;
-use windows_sys::Win32::Foundation::*;
-use windows_sys::Win32::Graphics::Gdi::*;
-use windows_sys::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_APARTMENTTHREADED};
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::System::SystemServices::{SS_ICON, SS_NOPREFIX, SS_PATHELLIPSIS, SS_REALSIZECONTROL};
-use windows_sys::Win32::UI::Controls::*;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
-use windows_sys::Win32::UI::Shell::*;
-use windows_sys::Win32::UI::WindowsAndMessaging::*;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+use windows::core::{w, HSTRING, PCWSTR};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE};
+use windows::Win32::Graphics::Gdi::{CreateSolidBrush, ValidateRect};
+use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::{
+    DragAcceptFiles, DragFinish, DragQueryFileW, ITaskbarList3, TaskbarList, HDROP, TBPF_INDETERMINATE,
+    TBPF_NOPROGRESS, TBPF_NORMAL,
+};
+use windows::Win32::UI::WindowsAndMessaging::*;
 
-const ID_PRISM: usize = 101;
-const ID_SK: usize = 102;
-const ID_PASTA: usize = 103;
-const ID_PRINCIPAL: usize = 104;
-const ID_REPARAR: usize = 105;
 const TIMER: usize = 1;
-const TITULO: &str = "Modpack Madness";
-
-enum Aviso {
-    Consulta(Res<Option<Versao>>),
-    Fim(Res<String>),
-}
-
-#[derive(PartialEq, Clone, Copy)]
-enum Acao {
-    Instalar,
-    Atualizar,
-    Jogar,
-    Consultar,
-}
+const TITULO: PCWSTR = w!("Modpack Madness");
+const CLASSE: PCWSTR = w!("ModpackMadness");
+const ESTILO: WINDOW_STYLE = WINDOW_STYLE(WS_OVERLAPPED.0 | WS_CAPTION.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0);
 
 struct App {
     janela: HWND,
-    prism: HWND,
-    sk: HWND,
-    pasta: HWND,
-    mudar: HWND,
-    versoes: HWND,
-    barra: HWND,
-    estado: HWND,
-    principal: HWND,
-    reparar: HWND,
-    launcher: Launcher,
-    /// Pastas escolhidas pelo jogador: Prism e SKLauncher.
-    pastas: [Option<PathBuf>; 2],
-    consulta: Option<Res<Option<Versao>>>,
-    /// Um .mrpack arrastado para o .exe, para testar antes de publicar.
-    arquivo: Option<PathBuf>,
-    trabalhando: bool,
-    girando: bool,
-    prog: Arc<Progresso>,
-    avisos: Option<Receiver<Aviso>>,
+    pintor: Pintor,
+    tela: Tela,
+    estado: Estado,
+    barra_de_tarefas: Option<ITaskbarList3>,
+    ultimo: Instant,
+    ativa: bool,
+    /// Intervalo atual do timer, em ms. Zero é parado.
+    intervalo: u32,
 }
 
 thread_local!(static APP: RefCell<Option<App>> = const { RefCell::new(None) });
 
-/// Executa com o App, sem nunca manter o empréstimo durante uma caixa de diálogo.
+/// Executa com o App. Devolve `None` se ele já estiver em uso, o que acontece
+/// quando um diálogo do Windows repassa mensagens; por isso nada que abra
+/// diálogo pode rodar aqui dentro.
 fn com<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
     APP.with(|a| a.try_borrow_mut().ok().and_then(|mut a| a.as_mut().map(f)))
 }
 
-fn texto(h: HWND, s: &str) {
-    unsafe { SetWindowTextW(h, largo(s).as_ptr()) };
-}
-
-fn mensagem(dono: HWND, s: &str, tipo: MESSAGEBOX_STYLE) -> i32 {
-    unsafe { MessageBoxW(dono, largo(s).as_ptr(), largo(TITULO).as_ptr(), tipo) }
-}
-
-fn arquivo_config() -> PathBuf {
-    sistema::pasta("LOCALAPPDATA").join("ModpackMadness").join("config.json")
+fn erro_fatal(s: &str) {
+    registrar(s);
+    unsafe { MessageBoxW(None, &HSTRING::from(s), TITULO, MB_ICONERROR) };
 }
 
 impl App {
-    fn dados(&self) -> PathBuf {
-        self.pastas[self.launcher as usize].clone().unwrap_or_else(|| sistema::dados_padrao(self.launcher))
+    fn dpi(&self) -> f32 {
+        unsafe { GetDpiForWindow(self.janela) }.max(96) as f32
     }
 
-    fn instalado(&self) -> Option<Manifesto> {
-        Manifesto::ler(&self.launcher.jogo(&self.dados()))
-    }
-
-    fn acao(&self) -> Acao {
-        let m = self.instalado();
-        if self.arquivo.is_some() {
-            return if m.is_some() { Acao::Atualizar } else { Acao::Instalar };
-        }
-        match (&m, &self.consulta) {
-            (Some(m), Some(Ok(Some(v)))) if m.versao != v.tag => Acao::Atualizar,
-            (Some(m), _) if !m.versao.is_empty() => Acao::Jogar,
-            (None, Some(Ok(Some(_)))) => Acao::Instalar,
-            _ => Acao::Consultar,
-        }
-    }
-
-    fn redesenhar(&self) {
-        texto(self.pasta, &self.dados().to_string_lossy());
-        let disponivel = match (&self.arquivo, &self.consulta) {
-            (Some(a), _) => format!("arquivo {}", a.file_name().unwrap_or_default().to_string_lossy()),
-            (_, None) => "consultando…".into(),
-            (_, Some(Ok(Some(v)))) => v.tag.clone(),
-            (_, Some(Ok(None))) => "ainda não publicada".into(),
-            (_, Some(Err(_))) => "sem conexão".into(),
-        };
-        let instalada = match self.instalado() {
-            None => "nenhuma".into(),
-            Some(m) if m.versao.is_empty() => "incompleta".into(),
-            Some(m) => m.versao,
-        };
-        texto(self.versoes, &format!("Instalada: {instalada}     Disponível: {disponivel}"));
-        let acao = self.acao();
-        texto(
-            self.principal,
-            match acao {
-                Acao::Instalar => "Instalar",
-                Acao::Atualizar => "Atualizar",
-                Acao::Jogar => "Jogar",
-                Acao::Consultar => "Verificar de novo",
-            },
-        );
-        let tem_pacote = self.arquivo.is_some() || matches!(self.consulta, Some(Ok(Some(_))));
-        let parado = !self.trabalhando;
-        unsafe {
-            for h in [self.prism, self.sk, self.mudar] {
-                EnableWindow(h, parado.into());
-            }
-            EnableWindow(self.principal, (parado && (self.consulta.is_some() || acao != Acao::Consultar)).into());
-            EnableWindow(self.reparar, (parado && tem_pacote && self.instalado().is_some()).into());
-        }
-        if parado {
-            texto(
-                self.estado,
-                match (acao, &self.consulta) {
-                    (Acao::Jogar, Some(Ok(_))) => "Tudo certo. Bom jogo!",
-                    (Acao::Jogar, Some(Err(_))) => "Sem conexão para ver atualizações, mas dá para jogar.",
-                    (Acao::Atualizar, _) => "Tem atualização. Mundos, teclas e vídeo ficam como estão.",
-                    (Acao::Instalar, _) => "Pronto para instalar.",
-                    (_, Some(Ok(None))) => "O pacote novo ainda não foi publicado.",
-                    (_, Some(Err(e))) => e,
-                    _ => "",
-                },
-            );
-        }
-    }
-
-    fn barra(&mut self, girar: bool, milesimos: usize) {
-        unsafe {
-            if girar != self.girando {
-                let estilo = GetWindowLongPtrW(self.barra, GWL_STYLE);
-                let m = PBS_MARQUEE as isize;
-                SetWindowLongPtrW(self.barra, GWL_STYLE, if girar { estilo | m } else { estilo & !m });
-                SendMessageW(self.barra, PBM_SETMARQUEE, girar.into(), 30);
-                self.girando = girar;
-            }
-            if !girar {
-                SendMessageW(self.barra, PBM_SETPOS, milesimos, 0);
+    fn ritmo(&mut self, ms: u32) {
+        if ms != self.intervalo {
+            self.intervalo = ms;
+            unsafe {
+                if ms == 0 {
+                    let _ = KillTimer(self.janela, TIMER);
+                } else {
+                    SetTimer(self.janela, TIMER, ms, None);
+                }
             }
         }
     }
 
-    fn consultar(&mut self) {
-        self.consulta = None;
-        let (tx, rx) = channel();
-        self.avisos = Some(rx);
-        std::thread::spawn(move || {
-            let r = Rede::nova().and_then(|rede| pacote::mais_nova(&rede, pacote::API));
-            let _ = tx.send(Aviso::Consulta(r));
+    /// Recolhe resultados, pinta e decide quando é o próximo quadro.
+    fn quadro(&mut self) -> Option<Aviso> {
+        let aviso = self.estado.recolher();
+        if let Some(a) = &aviso {
+            self.reagir(a);
+        }
+        self.mostrar_na_barra_de_tarefas();
+        let dt = self.ultimo.elapsed().as_secs_f32();
+        self.ultimo = Instant::now();
+        let esperando = self.estado.trabalhando || self.estado.consulta.is_none();
+        if unsafe { IsIconic(self.janela) }.as_bool() {
+            self.ritmo(if esperando { 250 } else { 0 });
+            return aviso;
+        }
+        let dpi = self.dpi();
+        let App { pintor, tela, estado, .. } = self;
+        let mut seguir = false;
+        if let Err(e) = pintor.quadro(dpi, || seguir = tela.pintar(pintor, estado, dt)) {
+            registrar(&format!("desenho: {e}"));
+        }
+        // Parada e sem foco, a janela não gasta nada.
+        let ambiente = self.ativa && self.tela.animar;
+        self.ritmo(match (seguir && self.tela.animar, ambiente, esperando) {
+            (true, ..) => 15,
+            (_, true, _) => 33,
+            (_, _, true) => 200,
+            _ => 0,
         });
-        self.redesenhar();
+        aviso
     }
 
-    fn trabalhar(&mut self, reparar: bool) {
-        let versao = match &self.consulta {
-            Some(Ok(Some(v))) => Some(v.clone()),
-            _ => None,
-        };
-        let (arquivo, launcher, dados) = (self.arquivo.clone(), self.launcher, self.dados());
-        let prog = Arc::new(Progresso::default());
-        self.prog = prog.clone();
-        self.trabalhando = true;
-        let (tx, rx) = channel();
-        self.avisos = Some(rx);
-        std::thread::spawn(move || {
-            let r = Rede::nova().and_then(|rede| {
-                let fonte = match (&arquivo, &versao) {
-                    (Some(a), _) => Fonte::Arquivo(a),
-                    (None, Some(v)) => Fonte::Publicada(v),
-                    _ => return Err("Nenhum pacote disponível.".into()),
+    fn reagir(&mut self, a: &Aviso) {
+        let nome = self.estado.launcher.nome();
+        match a {
+            Aviso::Pacote(Ok(v)) => {
+                self.tela.festejar();
+                if v.is_empty() {
+                    let m = "O modpack aparece aqui assim que for publicado.";
+                    self.tela.avisar(&format!("{nome} instalado"), m, &[("Certo", Ato::Fechar)]);
+                }
+                if self.estado.consulta.is_none() {
+                    self.estado.consultar();
+                }
+            }
+            Aviso::Pacote(Err(e)) if !foi_cancelado(e) => {
+                let b: &[(&str, Ato)] = if self.estado.atual().exe.is_none() {
+                    &[
+                        ("Tentar de novo", Ato::Instalar { reparar: false }),
+                        ("Instalar pelo site oficial", Ato::Site),
+                        ("Fechar", Ato::Fechar),
+                    ]
+                } else {
+                    &[
+                        ("Tentar de novo", Ato::Instalar { reparar: false }),
+                        ("Ver registro", Ato::Registro),
+                        ("Fechar", Ato::Fechar),
+                    ]
                 };
-                Trabalho {
-                    rede: &rede,
-                    launcher,
-                    dados: &dados,
-                    local: &sistema::pasta("LOCALAPPDATA"),
-                    ram_mb: sistema::ram_mb(),
-                    reparar,
-                    prog: &prog,
-                    api_java: java::API,
-                    maven: MAVEN,
-                }
-                .executar(fonte)
-            });
-            let _ = tx.send(Aviso::Fim(r));
-        });
-        self.redesenhar();
+                self.tela.avisar("Não deu certo", e, b);
+            }
+            Aviso::App(Err(e)) if !foi_cancelado(e) => {
+                self.tela.avisar("O app não se atualizou", e, &[("Fechar", Ato::Fechar)]);
+            }
+            _ => {}
+        }
     }
 
-    /// Chamado pelo timer. Devolve um erro para mostrar, se houver.
-    fn tique(&mut self) -> Option<String> {
-        if self.trabalhando {
-            let (feito, total) = (self.prog.feito.load(Relaxed), self.prog.total.load(Relaxed));
-            let mut t = self.prog.texto.lock().unwrap().clone();
-            if total > 1_048_576 {
-                t += &format!("  {} de {} MB", feito / 1_048_576, total / 1_048_576);
-            }
-            texto(self.estado, &t);
-            self.barra(total == 0, (feito * 1000).checked_div(total).unwrap_or(0).min(1000) as usize);
+    fn mostrar_na_barra_de_tarefas(&self) {
+        let Some(b) = &self.barra_de_tarefas else { return };
+        unsafe {
+            let _ = match (self.estado.trabalhando, self.estado.fracao()) {
+                (false, _) => b.SetProgressState(self.janela, TBPF_NOPROGRESS),
+                (_, None) => b.SetProgressState(self.janela, TBPF_INDETERMINATE),
+                (_, Some(f)) => b
+                    .SetProgressState(self.janela, TBPF_NORMAL)
+                    .and_then(|_| b.SetProgressValue(self.janela, (f * 1000.0) as u64, 1000)),
+            };
         }
-        let aviso = self.avisos.as_ref()?.try_recv().ok()?;
-        self.avisos = None;
-        let mut erro = None;
-        match aviso {
-            Aviso::Consulta(r) => self.consulta = Some(r),
-            Aviso::Fim(r) => {
-                self.trabalhando = false;
-                let ok = r.is_ok();
-                self.barra(false, if ok { 1000 } else { 0 });
-                match r {
-                    Ok(_) => self.arquivo = None,
-                    Err(e) => erro = Some(e),
-                }
-                // Com um arquivo arrastado dá para instalar antes de a consulta terminar.
-                if self.consulta.is_none() {
-                    self.consultar();
-                }
-            }
-        }
-        self.redesenhar();
-        erro
     }
 
-    fn salvar_config(&self) {
-        let p = |i: usize| self.pastas[i].as_ref().map(|p| p.to_string_lossy().into_owned());
-        let sk = self.launcher == Launcher::Sk;
-        let v = json!({"launcher": if sk { "sk" } else { "prism" }, "prism": p(0), "sk": p(1)});
-        let _ = gravar_arquivo(&arquivo_config(), v.to_string().as_bytes());
+    fn sob_o_mouse(&self, l: LPARAM) -> Option<Id> {
+        let e = 96.0 / self.dpi();
+        let (x, y) = ((l.0 & 0xffff) as i16 as f32 * e, (l.0 >> 16 & 0xffff) as i16 as f32 * e);
+        self.tela.areas.iter().rev().find(|(r, _)| r.contem(x, y)).map(|a| a.1)
+    }
+
+    fn proximo_foco(&mut self, volta: bool) {
+        let ids: Vec<Id> = self.tela.areas.iter().map(|a| a.1).collect();
+        if ids.is_empty() {
+            return;
+        }
+        let n = ids.len();
+        let i = match self.tela.foco.and_then(|f| ids.iter().position(|i| *i == f)) {
+            Some(i) => (i + if volta { n - 1 } else { 1 }) % n,
+            None => 0,
+        };
+        self.tela.foco = Some(ids[i]);
     }
 }
 
-/// Instala ou repara, pedindo antes para fechar o launcher.
-fn comecar(reparar: bool) {
-    let Some((janela, launcher)) = com(|a| (a.janela, a.launcher)) else { return };
-    while sistema::aberto(launcher) {
-        let m = format!("Feche o {} antes de continuar.", launcher.nome());
-        if mensagem(janela, &m, MB_RETRYCANCEL | MB_ICONWARNING) != IDRETRY {
-            return;
-        }
+/// Instala ou repara, cuidando antes do launcher que falta ou está aberto.
+fn comecar(reparar: bool, launcher_decidido: bool) {
+    let Some((l, tem)) = com(|a| (a.estado.launcher, a.estado.atual().exe.is_some())) else { return };
+    let nome = l.nome();
+    if !tem && !launcher_decidido {
+        com(|a| {
+            a.tela.avisar(
+                &format!("Falta o {nome}"),
+                &format!("Não achei o {nome} neste PC. O app pode baixar do site oficial e instalar para você."),
+                &[
+                    (&format!("Instalar o {nome}"), Ato::Instalar { reparar }),
+                    ("Já tenho, vou mostrar onde está", Ato::EscolherExe),
+                    ("Abrir o site oficial", Ato::Site),
+                    ("Cancelar", Ato::Fechar),
+                ],
+            )
+        });
+        return;
     }
-    com(|a| a.trabalhar(reparar));
+    let aberto = tem && sistema::aberto(l);
+    com(|a| {
+        if aberto {
+            a.tela.avisar(
+                &format!("Feche o {nome}"),
+                "Com ele aberto, a configuração do modpack pode se perder.",
+                &[("Já fechei, continuar", Ato::Instalar { reparar }), ("Cancelar", Ato::Fechar)],
+            );
+        } else if !a.estado.trabalhando {
+            a.estado.instalar(reparar);
+        }
+    });
 }
 
 fn jogar() {
-    let Some((janela, l, dados)) = com(|a| (a.janela, a.launcher, a.dados())) else { return };
-    match sistema::executavel(l, &dados) {
-        Some(exe) => {
-            let args = if l == Launcher::Prism { format!("--launch {INSTANCIA}") } else { String::new() };
-            if sistema::abrir(&exe.to_string_lossy(), &args) {
-                unsafe { DestroyWindow(janela) };
-            } else {
-                mensagem(janela, &format!("Não consegui abrir {}.", exe.display()), MB_ICONERROR);
-            }
-        }
-        None => {
-            let m = format!(
-                "O pacote está instalado, mas não achei o {0} neste PC.\n\nAbra o {0} você mesmo e escolha \"{TITULO}\".",
-                l.nome()
-            );
-            mensagem(janela, &m, MB_ICONINFORMATION);
-        }
+    let Some((janela, l, exe)) = com(|a| (a.janela, a.estado.launcher, a.estado.atual().exe.clone())) else { return };
+    let Some(exe) = exe else { return comecar(false, false) };
+    let args = if l == Launcher::Prism { format!("--launch {INSTANCIA}") } else { String::new() };
+    registrar(&format!("jogar: {} {args}", exe.display()));
+    if sistema::abrir(&exe.to_string_lossy(), &args) {
+        let _ = unsafe { DestroyWindow(janela) };
+    } else {
+        com(|a| {
+            let m = format!("O Windows não abriu {}.", exe.display());
+            a.tela.avisar("Não deu certo", &m, &[
+                ("Mostrar onde está o launcher", Ato::EscolherExe),
+                ("Fechar", Ato::Fechar),
+            ])
+        });
     }
 }
 
-fn clicou(id: usize) {
+fn clicar(id: Id) {
     match id {
-        ID_PRISM | ID_SK => {
+        Id::Cartao(i) => {
             com(|a| {
-                a.launcher = if id == ID_SK { Launcher::Sk } else { Launcher::Prism };
-                a.salvar_config();
-                a.redesenhar();
+                a.estado.launcher = if i == 1 { Launcher::Sk } else { Launcher::Prism };
+                a.estado.salvar();
             });
         }
-        ID_PASTA => {
-            let Some((janela, l)) = com(|a| (a.janela, a.launcher)) else { return };
+        Id::Pasta => {
+            let Some((janela, l)) = com(|a| (a.janela, a.estado.launcher)) else { return };
             let titulo = match l {
-                Launcher::Prism => "Pasta de dados do Prism (onde fica a pasta \"instances\")",
+                Launcher::Prism => "Pasta de dados do Prism, onde fica a pasta instances",
                 Launcher::Sk => "Pasta .minecraft usada pelo SKLauncher",
             };
-            if let Some(p) = escolher_pasta(janela, titulo) {
-                com(|a| {
-                    a.pastas[l as usize] = Some(p);
-                    a.salvar_config();
-                    a.redesenhar();
-                });
+            if let Some(p) = sistema::escolher_pasta(janela, titulo) {
+                com(|a| a.estado.escolher_dados(p));
             }
         }
-        ID_PRINCIPAL => match com(|a| a.acao()) {
+        Id::Principal => match com(|a| a.estado.acao()) {
             Some(Acao::Jogar) => jogar(),
             Some(Acao::Consultar) => {
-                com(|a| a.consultar());
+                com(|a| a.estado.consultar());
             }
-            Some(_) => comecar(false),
+            Some(_) => comecar(false, false),
             None => {}
         },
-        ID_REPARAR => {
-            let Some(janela) = com(|a| a.janela) else { return };
-            let m = "Reparar confere todos os arquivos e volta as configurações dos mods ao padrão do pacote. \
-                     Mods que você colocou por conta própria são desativados.\n\n\
-                     Mundos, teclas e vídeo não mudam. Continuar?";
-            if mensagem(janela, m, MB_YESNO | MB_ICONQUESTION) == IDYES {
-                comecar(true);
+        Id::Secundario => {
+            com(|a| {
+                if a.estado.trabalhando {
+                    return a.estado.cancelar();
+                }
+                a.tela.avisar(
+                    "Reparar o modpack",
+                    "Confere todos os arquivos e volta as configurações dos mods ao padrão do pacote. Mods que você \
+                     colocou por conta própria são desativados.\n\nMundos, teclas e vídeo não mudam.",
+                    &[("Reparar", Ato::Instalar { reparar: true }), ("Cancelar", Ato::Fechar)],
+                )
+            });
+        }
+        Id::App => {
+            com(|a| a.estado.atualizar_app());
+        }
+        Id::Registro => {
+            sistema::abrir(&arquivo_registro().to_string_lossy(), "");
+        }
+        Id::Botao(i) => {
+            let ato = com(|a| {
+                let ato = a.tela.modal.as_ref().filter(|_| a.tela.modal_aberto)?.botoes.get(i)?.1;
+                a.tela.modal_aberto = false;
+                a.tela.foco = None;
+                Some(ato)
+            });
+            if let Some(Some(ato)) = ato {
+                executar(ato);
             }
         }
-        _ => {}
     }
 }
 
-fn escolher_pasta(dono: HWND, titulo: &str) -> Option<PathBuf> {
-    let titulo = largo(titulo);
-    unsafe {
-        let mut b: BROWSEINFOW = std::mem::zeroed();
-        b.hwndOwner = dono;
-        b.lpszTitle = titulo.as_ptr();
-        b.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
-        let lista = SHBrowseForFolderW(&b);
-        if lista.is_null() {
-            return None;
+fn executar(ato: Ato) {
+    let Some((janela, l)) = com(|a| (a.janela, a.estado.launcher)) else { return };
+    match ato {
+        Ato::Fechar => {}
+        Ato::Instalar { reparar } => comecar(reparar, true),
+        Ato::Site => {
+            sistema::abrir(l.site(), "");
         }
-        let mut buf = [0u16; 260];
-        let ok = SHGetPathFromIDListW(lista, buf.as_mut_ptr());
-        CoTaskMemFree(lista as _);
-        let fim = buf.iter().position(|c| *c == 0)?;
-        (ok != 0 && fim > 0).then(|| String::from_utf16_lossy(&buf[..fim]).into())
+        Ato::Registro => clicar(Id::Registro),
+        Ato::Sair => {
+            let _ = unsafe { DestroyWindow(janela) };
+        }
+        Ato::EscolherExe => {
+            if let Some(p) = sistema::escolher_programa(janela, &format!("Mostre onde está o {}", l.nome())) {
+                com(|a| a.estado.escolher_exe(p));
+                match com(|a| a.estado.acao()) {
+                    Some(Acao::Jogar) => jogar(),
+                    Some(Acao::Instalar | Acao::Atualizar) => comecar(false, false),
+                    _ => {}
+                }
+            }
+        }
     }
 }
 
-unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+fn pulso() {
+    // O app novo já está no lugar deste: abre e sai.
+    if let Some(Some(Aviso::App(Ok(exe)))) = com(|a| a.quadro()) {
+        if let Some(janela) = com(|a| a.janela) {
+            unsafe {
+                // A trava de app único cai junto com a janela, antes de o novo abrir.
+                let _ = ShowWindow(janela, SW_HIDE);
+                sistema::abrir(&exe.to_string_lossy(), "--atualizado");
+                let _ = DestroyWindow(janela);
+            }
+        }
+    }
+}
+
+fn tecla(t: VIRTUAL_KEY) {
+    let volta = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+    let alvo = com(|a| match t {
+        VK_TAB => {
+            a.proximo_foco(volta);
+            None
+        }
+        VK_ESCAPE => {
+            a.tela.modal_aberto = false;
+            None
+        }
+        VK_RETURN | VK_SPACE => {
+            let padrao = if a.tela.modal_aberto { Id::Botao(0) } else { Id::Principal };
+            let id = a.tela.foco.unwrap_or(padrao);
+            a.tela.areas.iter().any(|x| x.1 == id).then_some(id)
+        }
+        _ => None,
+    });
+    if let Some(Some(id)) = alvo {
+        clicar(id);
+    }
+}
+
+unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, l: LPARAM) -> LRESULT {
+    let acordar = || {
+        com(|a| a.ritmo(15));
+    };
     match msg {
-        WM_COMMAND if (w >> 16) as u32 == BN_CLICKED => {
-            clicou(w & 0xffff);
-            0
+        WM_TIMER => pulso(),
+        WM_PAINT => {
+            let _ = ValidateRect(h, None);
+            pulso();
         }
-        WM_TIMER => {
-            if let Some(Some(e)) = com(|a| a.tique()) {
-                mensagem(h, &e, MB_ICONERROR);
+        WM_ERASEBKGND => return LRESULT(1),
+        WM_MOUSEMOVE => {
+            let id = com(|a| {
+                a.tela.sobre = a.sob_o_mouse(l);
+                a.tela.sobre
+            })
+            .flatten();
+            let _ = SetCursor(LoadCursorW(None, if id.is_some() { IDC_HAND } else { IDC_ARROW }).unwrap_or_default());
+            let mut t = TRACKMOUSEEVENT {
+                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: h,
+                dwHoverTime: 0,
+            };
+            let _ = TrackMouseEvent(&mut t);
+            acordar();
+        }
+        WM_MOUSELEAVE => {
+            com(|a| (a.tela.sobre, a.tela.apertado) = (None, None));
+            acordar();
+        }
+        WM_SETCURSOR if (l.0 & 0xffff) as u32 == HTCLIENT => return LRESULT(1),
+        WM_LBUTTONDOWN => {
+            com(|a| {
+                a.tela.sobre = a.sob_o_mouse(l);
+                a.tela.apertado = a.tela.sobre;
+                a.tela.foco = None;
+            });
+            acordar();
+        }
+        WM_LBUTTONUP => {
+            let id = com(|a| a.tela.apertado.take().filter(|i| a.sob_o_mouse(l) == Some(*i))).flatten();
+            if let Some(id) = id {
+                clicar(id);
             }
-            0
+            acordar();
         }
-        WM_CTLCOLORSTATIC => GetSysColorBrush(COLOR_WINDOW) as LRESULT,
+        WM_KEYDOWN => {
+            tecla(VIRTUAL_KEY(wp.0 as u16));
+            acordar();
+        }
+        WM_ACTIVATE => {
+            let ativa = wp.0 & 0xffff != 0;
+            com(|a| {
+                a.ativa = ativa;
+                // O jogador pode ter instalado um launcher enquanto isso.
+                if ativa && !a.estado.trabalhando {
+                    a.estado.olhar_pc();
+                }
+            });
+            acordar();
+        }
+        WM_SIZE => acordar(),
+        WM_DROPFILES => {
+            let queda = HDROP(wp.0 as _);
+            let mut nome = [0u16; 1024];
+            let n = DragQueryFileW(queda, 0, Some(&mut nome)) as usize;
+            DragFinish(queda);
+            let p = PathBuf::from(String::from_utf16_lossy(&nome[..n]));
+            com(|a| {
+                if !a.estado.trabalhando && e_mrpack(&p) {
+                    a.estado.arquivo = Some(p);
+                }
+            });
+            acordar();
+        }
+        WM_DPICHANGED => {
+            let r = &*(l.0 as *const RECT);
+            let _ = SetWindowPos(
+                h, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            acordar();
+        }
         WM_CLOSE => {
-            let m = "A instalação ainda não terminou. Fechar mesmo assim?\n\nDá para continuar depois.";
-            let ocupado = com(|a| a.trabalhando) == Some(true);
-            if !ocupado || mensagem(h, m, MB_YESNO | MB_ICONWARNING) == IDYES {
-                DestroyWindow(h);
+            let ocupado = com(|a| {
+                if a.estado.trabalhando {
+                    a.tela.avisar(
+                        "Ainda estou instalando",
+                        "Se fechar agora, dá para continuar depois de onde parou.",
+                        &[("Continuar instalando", Ato::Fechar), ("Fechar mesmo assim", Ato::Sair)],
+                    );
+                }
+                a.estado.trabalhando
+            });
+            if ocupado != Some(true) {
+                let _ = DestroyWindow(h);
             }
-            0
+            acordar();
         }
-        WM_DESTROY => {
-            PostQuitMessage(0);
-            0
-        }
-        _ => DefWindowProcW(h, msg, w, l),
+        WM_DESTROY => PostQuitMessage(0),
+        _ => return DefWindowProcW(h, msg, wp, l),
     }
+    LRESULT(0)
 }
 
 pub fn abrir() {
-    let config: Value =
-        std::fs::read(arquivo_config()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
-    let pastas = ["prism", "sk"].map(|k| config[k].as_str().map(PathBuf::from));
-    let launcher = match config["launcher"].as_str() {
-        Some("sk") => Launcher::Sk,
-        Some(_) => Launcher::Prism,
-        None if sistema::executavel(Launcher::Prism, Path::new("")).is_none()
-            && !sistema::dados_padrao(Launcher::Prism).is_dir()
-            && sistema::executavel(Launcher::Sk, Path::new("")).is_some() =>
-        {
-            Launcher::Sk
-        }
-        None => Launcher::Prism,
-    };
-    let arquivo = std::env::args_os()
-        .nth(1)
-        .map(PathBuf::from)
-        .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("mrpack")) && p.is_file());
-
+    std::panic::set_hook(Box::new(|i| registrar(&format!("PANICO {i}"))));
+    let args: Vec<_> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     unsafe {
-        CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32);
-        InitCommonControlsEx(&INITCOMMONCONTROLSEX {
-            dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
-            dwICC: ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES,
-        });
-        let inst = GetModuleHandleW(null());
-        let tela = GetDC(null_mut());
-        let dpi = GetDeviceCaps(tela, LOGPIXELSX as i32);
-        ReleaseDC(null_mut(), tela);
-        let px = |v: i32| v * dpi / 96;
-
-        let classe = largo("ModpackMadness");
-        let icone = |lado| LoadImageW(inst, 1 as _, IMAGE_ICON, lado, lado, LR_DEFAULTCOLOR) as HICON;
-        let wc = WNDCLASSW {
-            style: 0,
-            lpfnWndProc: Some(proc),
-            cbClsExtra: 0,
-            cbWndExtra: 0,
-            hInstance: inst,
-            hIcon: icone(px(32)),
-            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
-            hbrBackground: GetSysColorBrush(COLOR_WINDOW),
-            lpszMenuName: null(),
-            lpszClassName: classe.as_ptr(),
-        };
-        RegisterClassW(&wc);
-        let estilo = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
-        let mut r = RECT { left: 0, top: 0, right: px(440), bottom: px(296) };
-        AdjustWindowRect(&mut r, estilo, 0);
-        let (larg, alt) = (r.right - r.left, r.bottom - r.top);
-        let (x, y) = ((GetSystemMetrics(SM_CXSCREEN) - larg) / 2, (GetSystemMetrics(SM_CYSCREEN) - alt) / 2);
-        let titulo = largo(TITULO);
-        let janela = CreateWindowExW(
-            0, classe.as_ptr(), titulo.as_ptr(), estilo, x, y, larg, alt, null_mut(), null_mut(), inst, null(),
-        );
-
-        let face = largo("Segoe UI");
-        let fonte = |tam: i32, peso: i32| {
-            CreateFontW(-px(tam), 0, 0, 0, peso, 0, 0, 0, DEFAULT_CHARSET as u32, 0, 0, CLEARTYPE_QUALITY as u32, 0, face.as_ptr())
-        };
-        let (normal, grande) = (fonte(14, 400), fonte(24, 600));
-        let criar = |classe: &str, s: &str, estilo: u32, (x, y, l, a): (i32, i32, i32, i32), id: usize, f: HFONT| {
-            let h = CreateWindowExW(
-                0, largo(classe).as_ptr(), largo(s).as_ptr(), WS_CHILD | WS_VISIBLE | estilo,
-                px(x), px(y), px(l), px(a), janela, id as _, inst, null(),
-            );
-            SendMessageW(h, WM_SETFONT, f as usize, 1);
-            h
-        };
-        let rotulo = SS_NOPREFIX;
-        let botao = WS_TABSTOP;
-        let logo = criar("STATIC", "", SS_ICON | SS_REALSIZECONTROL, (20, 16, 48, 48), 0, normal);
-        SendMessageW(logo, STM_SETICON, icone(px(48)) as usize, 0);
-        criar("STATIC", TITULO, rotulo, (80, 24, 340, 34), 0, grande);
-        let app = App {
-            janela,
-            prism: criar("BUTTON", "Prism Launcher", botao | WS_GROUP | BS_AUTORADIOBUTTON as u32, (20, 80, 140, 24), ID_PRISM, normal),
-            sk: criar("BUTTON", "SKLauncher", BS_AUTORADIOBUTTON as u32, (170, 80, 120, 24), ID_SK, normal),
-            mudar: criar("BUTTON", "Mudar pasta…", botao | WS_GROUP, (310, 78, 110, 28), ID_PASTA, normal),
-            pasta: criar("STATIC", "", rotulo | SS_PATHELLIPSIS, (20, 112, 400, 20), 0, normal),
-            versoes: criar("STATIC", "", rotulo, (20, 144, 400, 20), 0, normal),
-            barra: criar("msctls_progress32", "", 0, (20, 172, 400, 12), 0, normal),
-            estado: criar("STATIC", "", rotulo, (20, 192, 400, 40), 0, normal),
-            principal: criar("BUTTON", "", botao | BS_DEFPUSHBUTTON as u32, (20, 244, 280, 36), ID_PRINCIPAL, normal),
-            reparar: criar("BUTTON", "Reparar", botao, (310, 244, 110, 36), ID_REPARAR, normal),
-            launcher,
-            pastas,
-            consulta: None,
-            arquivo,
-            trabalhando: false,
-            girando: false,
-            prog: Arc::default(),
-            avisos: None,
-        };
-        SendMessageW(app.barra, PBM_SETRANGE32, 0, 1000);
-        SendMessageW(if launcher == Launcher::Sk { app.sk } else { app.prism }, BM_SETCHECK, BST_CHECKED as usize, 0);
-        APP.with(|a| *a.borrow_mut() = Some(app));
-        com(|a| a.consultar());
-        SetTimer(janela, TIMER, 100, None);
-        ShowWindow(janela, SW_SHOWNORMAL);
-
-        let mut m: MSG = std::mem::zeroed();
-        while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
-            if IsDialogMessageW(janela, &m) == 0 {
-                TranslateMessage(&m);
-                DispatchMessageW(&m);
+        // Dois apps mexendo na mesma pasta se atrapalhariam.
+        let trava = CreateMutexW(None, false, w!("ModpackMadnessApp"));
+        if trava.is_ok() && GetLastError() == ERROR_ALREADY_EXISTS {
+            if args.iter().any(|a| a.as_os_str() == "--atualizado") {
+                // O app antigo está terminando de fechar.
+                std::thread::sleep(Duration::from_millis(1500));
+            } else {
+                if let Ok(outra) = FindWindowW(CLASSE, None) {
+                    let _ = ShowWindow(outra, SW_RESTORE);
+                    let _ = SetForegroundWindow(outra);
+                }
+                return;
             }
         }
+        registrar(concat!("app ", env!("CARGO_PKG_VERSION"), " aberto"));
+        sistema::limpar_app_antigo();
+        if let Err(e) = criar(args.into_iter().find(|p| e_mrpack(p))) {
+            return erro_fatal(&format!("O app não conseguiu abrir a janela: {e}"));
+        }
+        let mut m = MSG::default();
+        while GetMessageW(&mut m, None, 0, 0).0 > 0 {
+            DispatchMessageW(&m);
+        }
     }
+}
+
+unsafe fn criar(arquivo: Option<PathBuf>) -> windows::core::Result<()> {
+    let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    let inst: HINSTANCE = GetModuleHandleW(None)?.into();
+    let bgr = (FUNDO & 0xff) << 16 | FUNDO & 0xff00 | FUNDO >> 16;
+    let icone = LoadImageW(inst, PCWSTR(1 as _), IMAGE_ICON, 0, 0, LR_DEFAULTSIZE).map(|i| HICON(i.0));
+    let wc = WNDCLASSW {
+        lpfnWndProc: Some(proc),
+        hInstance: inst,
+        hIcon: icone.unwrap_or_default(),
+        hCursor: LoadCursorW(None, IDC_ARROW)?,
+        hbrBackground: CreateSolidBrush(COLORREF(bgr)),
+        lpszClassName: CLASSE,
+        ..Default::default()
+    };
+    RegisterClassW(&wc);
+    let h = CreateWindowExW(
+        WINDOW_EX_STYLE(0), CLASSE, TITULO, ESTILO, CW_USEDEFAULT, CW_USEDEFAULT, 100, 100, None, None, inst, None,
+    )?;
+    // Agora que dá para saber o DPI do monitor, acerta o tamanho e centraliza.
+    let dpi = GetDpiForWindow(h).max(96);
+    let px = |v: f32| (v * dpi as f32 / 96.0).round() as i32;
+    let mut r = RECT { left: 0, top: 0, right: px(LARGURA), bottom: px(ALTURA) };
+    AdjustWindowRectExForDpi(&mut r, ESTILO, false, WINDOW_EX_STYLE(0), dpi)?;
+    let (larg, alt) = (r.right - r.left, r.bottom - r.top);
+    let mut area = RECT::default();
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut area as *mut _ as _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0))?;
+    let x = area.left + (area.right - area.left - larg) / 2;
+    let y = (area.top + (area.bottom - area.top - alt) / 2).max(area.top);
+    SetWindowPos(h, None, x, y, larg, alt, SWP_NOZORDER)?;
+    // Barra de título escura. Windows antigos só ignoram.
+    let sim = BOOL(1);
+    let _ = DwmSetWindowAttribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE, &sim as *const _ as _, 4);
+    let _ = DwmSetWindowAttribute(h, DWMWA_CAPTION_COLOR, &bgr as *const _ as _, 4);
+    DragAcceptFiles(h, true);
+
+    let mut animar = BOOL(1);
+    let _ = SystemParametersInfoW(
+        SPI_GETCLIENTAREAANIMATION, 0, Some(&mut animar as *mut _ as _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+    );
+    let mut estado = Estado::carregar(arquivo);
+    estado.consultar();
+    let app = App {
+        janela: h,
+        pintor: Pintor::novo(h)?,
+        tela: Tela::nova(animar.as_bool()),
+        estado,
+        barra_de_tarefas: CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER).ok(),
+        ultimo: Instant::now(),
+        ativa: true,
+        intervalo: 0,
+    };
+    APP.with(|a| *a.borrow_mut() = Some(app));
+    com(|a| a.ritmo(15));
+    let _ = ShowWindow(h, SW_SHOWNORMAL);
+    Ok(())
 }

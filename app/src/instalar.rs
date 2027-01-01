@@ -2,7 +2,7 @@
 
 use crate::pacote::{caminho_seguro, ler_entrada, Origem, Pacote, Zip};
 use crate::rede::{sha512_arquivo, Hash, Rede};
-use crate::{erro_arquivo, Progresso, Res};
+use crate::{erro_arquivo, teimar, Progresso, Res};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
@@ -50,7 +50,7 @@ pub fn gravar_arquivo(caminho: &Path, dados: &[u8]) -> Res<()> {
     nome.push(".novo");
     let novo = caminho.with_file_name(nome);
     fs::write(&novo, dados).map_err(|e| erro_arquivo("gravar", &novo, e))?;
-    fs::rename(&novo, caminho).map_err(|e| erro_arquivo("gravar", caminho, e))
+    teimar(|| fs::rename(&novo, caminho)).map_err(|e| erro_arquivo("gravar", caminho, e))
 }
 
 fn desativado(caminho: &Path) -> PathBuf {
@@ -60,7 +60,7 @@ fn desativado(caminho: &Path) -> PathBuf {
 }
 
 fn apagar(caminho: &Path) -> Res<()> {
-    match fs::remove_file(caminho) {
+    match teimar(|| fs::remove_file(caminho)) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(erro_arquivo("apagar", caminho, e)),
         _ => Ok(()),
     }
@@ -89,6 +89,27 @@ fn precisa(jogo: &Path, caminho: &str, origem: &Origem, antes: &Manifesto, repar
     sha512_arquivo(&local).as_deref() != Some(origem.sha512())
 }
 
+/// Estimativa de quanto falta baixar, olhando só se os arquivos existem.
+pub fn falta_baixar(pacote: &Pacote, jogo: &Path) -> u64 {
+    pacote.arquivos.iter().filter(|(c, _)| !jogo.join(c).exists()).map(|(_, o)| o.tamanho()).sum()
+}
+
+/// O Java abre os mods sem deixar apagar. Descobrir antes evita parar no meio.
+fn em_uso(caminho: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const DELETE: u32 = 0x0001_0000;
+        let r = fs::OpenOptions::new().access_mode(DELETE).share_mode(7).open(caminho);
+        matches!(r, Err(e) if e.raw_os_error() == Some(32))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = caminho;
+        false
+    }
+}
+
 pub fn aplicar(
     rede: &Rede,
     zip: &mut Zip,
@@ -104,9 +125,17 @@ pub fn aplicar(
     let mudar: Vec<(&String, &Origem)> =
         pacote.arquivos.iter().filter(|(c, o)| precisa(jogo, c, o, &antes, reparar)).collect();
 
+    let saem: Vec<&String> =
+        antes.arquivos.keys().filter(|c| !pacote.arquivos.contains_key(*c) && *c != "options.txt").collect();
+    if saem.iter().copied().chain(mudar.iter().map(|m| m.0)).any(|c| em_uso(&jogo.join(c))) {
+        return Err("O Minecraft está aberto. Feche o jogo e tente de novo.".into());
+    }
+
     // 1. Baixa tudo para uma pasta à parte. Até aqui o jogo não foi tocado.
     let tmp = jogo.join(TEMPORARIA);
     baixar_todos(rede, &mudar, &tmp, prog)?;
+
+    prog.conferir_cancelamento()?;
 
     // 2. Marca como incompleto, para a próxima execução conferir tudo se esta parar.
     prog.etapa("Aplicando a atualização…", 0);
@@ -117,7 +146,7 @@ pub fn aplicar(
     meio.gravar(jogo)?;
 
     // 3. Tira o que saiu do pacote e coloca o que mudou.
-    for c in antes.arquivos.keys().filter(|c| !pacote.arquivos.contains_key(*c) && *c != "options.txt") {
+    for c in saem {
         let local = jogo.join(c);
         apagar(&local)?;
         apagar(&desativado(&local))?;
@@ -130,9 +159,11 @@ pub fn aplicar(
                 if let Some(pai) = local.parent() {
                     fs::create_dir_all(pai).map_err(|e| erro_arquivo("criar", pai, e))?;
                 }
-                // Copia em vez de mover: dois caminhos podem ter o mesmo conteúdo.
+                // Move para não gastar o dobro do disco. Só copia se outro caminho usar o mesmo conteúdo.
                 let baixado = tmp.join(&b.sha512);
-                fs::copy(&baixado, &local).map_err(|e| erro_arquivo("gravar", &local, e))?;
+                let usos = mudar.iter().filter(|(_, x)| matches!(x, Origem::Link(l) if l.sha512 == b.sha512)).count();
+                teimar(|| if usos > 1 { fs::copy(&baixado, &local).map(|_| ()) } else { fs::rename(&baixado, &local) })
+                    .map_err(|e| erro_arquivo("gravar", &local, e))?;
             }
         }
         if c.starts_with("mods/") {
@@ -157,7 +188,7 @@ fn afastar_mods_de_fora(jogo: &Path, pacote: &Pacote) -> Res<()> {
     for e in fs::read_dir(jogo.join("mods")).into_iter().flatten().flatten() {
         let nome = e.file_name().to_string_lossy().into_owned();
         if nome.ends_with(".jar") && !pacote.arquivos.contains_key(&format!("mods/{nome}")) {
-            fs::rename(e.path(), desativado(&e.path())).map_err(|x| erro_arquivo("desativar", &e.path(), x))?;
+            teimar(|| fs::rename(e.path(), desativado(&e.path()))).map_err(|x| erro_arquivo("desativar", &e.path(), x))?;
         }
     }
     Ok(())
@@ -189,8 +220,8 @@ fn baixar_todos(rede: &Rede, mudar: &[(&String, &Origem)], tmp: &Path, prog: &Pr
                     let hash = Hash::Sha512(b.sha512.clone());
                     let mut ultimo = Ok(());
                     for url in &b.urls {
-                        ultimo = rede.baixar(url, &destino, Some(&hash), &prog.feito);
-                        if ultimo.is_ok() {
+                        ultimo = rede.baixar(url, &destino, Some(&hash), prog);
+                        if ultimo.is_ok() || prog.cancelar.load(Relaxed) {
                             break;
                         }
                     }

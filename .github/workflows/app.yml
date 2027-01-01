@@ -11,19 +11,21 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: app-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    working-directory: app
+
 jobs:
-  windows:
+  compilar:
     runs-on: windows-latest
-    timeout-minutes: 30
-    defaults:
-      run:
-        working-directory: app
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - name: Testes (inclui uma instalação de verdade)
-        run: cargo test --locked -- --include-ignored
-      - name: Compilar
-        run: |
+      - run: |
           cargo build --release --locked
           Copy-Item target/release/modpack-madness.exe ModpackMadness.exe
           Get-Item ModpackMadness.exe | Select-Object Length
@@ -32,14 +34,58 @@ jobs:
           name: ModpackMadness
           path: app/ModpackMadness.exe
 
+  # Testes normais e a instalação do modpack inteiro nos dois launchers.
+  testes:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --locked -- --include-ignored --nocapture
+
+  # Usa a janela como um jogador num PC sem launcher nenhum.
+  janela:
+    needs: compilar
+    runs-on: windows-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        launcher: [prism, sk]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ModpackMadness
+          path: app
+      - run: ./tests/tela.ps1 -Exe "$PWD\ModpackMadness.exe" -Launcher ${{ matrix.launcher }} -Saida "$PWD\telas"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: telas-${{ matrix.launcher }}
+          path: app/telas
+      - name: TEMPORARIO telas no log
+        if: always()
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          Get-ChildItem telas/*.png | ForEach-Object {
+            $i = [System.Drawing.Image]::FromFile($_.FullName)
+            $j = $_.FullName -replace 'png$', 'jpg'
+            $i.Save($j, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+            $b = [Convert]::ToBase64String([IO.File]::ReadAllBytes($j))
+            "@@INI $($_.BaseName)"; $b -split '(.{4000})' | Where-Object { $_ }; "@@FIM"
+          }
+
   # Mantém um link fixo para o .exe. Não vira a "latest", que é do modpack,
   # e não dispara o aviso do Discord, porque é criada com o GITHUB_TOKEN.
   publicar:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    needs: windows
+    needs: [compilar, testes, janela]
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    defaults:
+      run:
+        working-directory: .
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}

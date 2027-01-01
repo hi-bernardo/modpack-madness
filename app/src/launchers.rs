@@ -65,6 +65,8 @@ pub struct Trabalho<'a> {
     pub ram_mb: u64,
     pub reparar: bool,
     pub prog: &'a Progresso,
+    /// Espaço livre, em bytes, no disco de uma pasta. `None` se não der para saber.
+    pub livre: &'a (dyn Fn(&Path) -> Option<u64> + Sync),
     pub api_java: &'a str,
     pub maven: &'a str,
 }
@@ -83,7 +85,7 @@ impl Trabalho<'_> {
             Fonte::Arquivo(a) => a,
             Fonte::Publicada(v) => {
                 self.prog.etapa("Baixando a lista de mods…", v.tamanho);
-                self.rede.baixar(&v.url, &baixado, v.hash.as_ref(), &self.prog.feito)?;
+                self.rede.baixar(&v.url, &baixado, v.hash.as_ref(), self.prog)?;
                 &baixado
             }
         };
@@ -94,11 +96,22 @@ impl Trabalho<'_> {
             Fonte::Arquivo(_) => pacote.versao.clone(),
         };
 
+        // O jogo inteiro, com Java, bibliotecas e recursos, passa um pouco de 1 GB além dos mods.
+        let jogo = self.launcher.jogo(self.dados);
+        let falta = instalar::falta_baixar(&pacote, &jogo) + 1_500_000_000;
+        if let Some(livre) = (self.livre)(self.dados).filter(|l| *l < falta) {
+            let gb = |b: u64| format!("{:.1}", b as f64 / 1e9).replace('.', ",");
+            return Err(format!(
+                "Falta espaço no disco: são necessários {} GB livres, e há {} GB.",
+                gb(falta),
+                gb(livre)
+            ));
+        }
+
         let javaw = java::garantir(self.rede, self.api_java, self.local, self.prog)?;
         if self.launcher == Launcher::Sk {
             self.instalar_neoforge(&pacote, &javaw, &temp)?;
         }
-        let jogo = self.launcher.jogo(self.dados);
         instalar::aplicar(self.rede, &mut zip, &pacote, &versao, &jogo, self.reparar, self.prog)?;
 
         self.prog.etapa("Configurando o launcher…", 0);
@@ -159,7 +172,7 @@ impl Trabalho<'_> {
         let url = format!("{}/{v}/neoforge-{v}-installer.jar", self.maven, v = p.neoforge);
         let hash = self.rede.texto(&format!("{url}.sha256"))?.trim().to_string();
         let jar = temp.join("neoforge-instalador.jar");
-        self.rede.baixar(&url, &jar, Some(&Hash::Sha256(hash)), &self.prog.feito)?;
+        self.rede.baixar(&url, &jar, Some(&Hash::Sha256(hash)), self.prog)?;
 
         // O instalador exige este arquivo e cria nele um perfil próprio, que não queremos.
         let perfis = self.dados.join("launcher_profiles.json");
@@ -169,7 +182,8 @@ impl Trabalho<'_> {
         };
         gravar_arquivo(&perfis, &antes)?;
 
-        self.prog.etapa("Instalando o NeoForge… (pode levar alguns minutos)", 0);
+        self.prog.conferir_cancelamento()?;
+        self.prog.etapa("Instalando o NeoForge, pode levar alguns minutos…", 0);
         let mut cmd = Command::new(javaw.with_file_name("java.exe"));
         cmd.arg("-jar").arg(&jar).arg("--installClient").arg(self.dados).current_dir(temp);
         #[cfg(windows)]
@@ -257,7 +271,7 @@ fn mesclar_cfg(texto: &str, chaves: &[(&str, String)]) -> String {
     linhas.join("\n") + "\n"
 }
 
-fn agora_iso() -> String {
+pub fn agora_iso() -> String {
     iso(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()))
 }
 

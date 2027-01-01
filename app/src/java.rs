@@ -33,14 +33,14 @@ pub fn garantir(rede: &Rede, api: &str, local: &Path, prog: &Progresso) -> Res<P
     };
     prog.etapa("Baixando o Java 21…", p["size"].as_u64().unwrap_or(0));
     let arquivo = nossa.with_extension("zip");
-    rede.baixar(url, &arquivo, Some(&Hash::Sha256(hash.into())), &prog.feito)?;
+    rede.baixar(url, &arquivo, Some(&Hash::Sha256(hash.into())), prog)?;
 
     // Extrai numa pasta provisória, para um Java pela metade nunca ser usado.
     let meio = nossa.with_extension("tmp");
     let _ = fs::remove_dir_all(&meio);
     extrair(&arquivo, &meio, prog)?;
     let _ = fs::remove_dir_all(&nossa);
-    fs::rename(&meio, &nossa).map_err(|e| erro_arquivo("gravar", &nossa, e))?;
+    crate::teimar(|| fs::rename(&meio, &nossa)).map_err(|e| erro_arquivo("gravar", &nossa, e))?;
     let _ = fs::remove_file(&arquivo);
     procurar(&nossa).ok_or_else(|| "O Java baixado veio incompleto.".into())
 }

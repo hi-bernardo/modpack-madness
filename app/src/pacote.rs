@@ -18,9 +18,34 @@ pub struct Versao {
     pub tamanho: u64,
 }
 
-/// Release mais nova com `.mrpack`. `None` enquanto só houver o pack antigo.
-pub fn mais_nova(rede: &Rede, api: &str) -> Res<Option<Versao>> {
-    Ok(escolher(&rede.json(api)?))
+/// O que há publicado: o modpack e o próprio app.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Publicado {
+    /// `None` enquanto só houver o pack antigo.
+    pub pacote: Option<Versao>,
+    pub app: Option<Versao>,
+}
+
+pub fn consultar(rede: &Rede, api: &str) -> Res<Publicado> {
+    let lista = rede.json(api)?;
+    Ok(Publicado { pacote: escolher(&lista), app: escolher_app(&lista) })
+}
+
+/// O `.exe` fica sempre na release `app`; o hash dele diz se este aqui está velho.
+fn escolher_app(releases: &Value) -> Option<Versao> {
+    let r = releases.as_array()?.iter().find(|r| r["tag_name"] == "app")?;
+    versao_de(r, |n| n == "ModpackMadness.exe")
+}
+
+/// Monta a versão a partir do anexo de uma release cujo nome satisfaz `serve`.
+pub fn versao_de(release: &Value, serve: impl Fn(&str) -> bool) -> Option<Versao> {
+    let a = release["assets"].as_array()?.iter().find(|a| a["name"].as_str().is_some_and(&serve))?;
+    Some(Versao {
+        tag: release["tag_name"].as_str()?.into(),
+        url: a["browser_download_url"].as_str()?.into(),
+        hash: a["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")).map(|h| Hash::Sha256(h.into())),
+        tamanho: a["size"].as_u64().unwrap_or(0),
+    })
 }
 
 fn escolher(releases: &Value) -> Option<Versao> {
@@ -30,15 +55,7 @@ fn escolher(releases: &Value) -> Option<Versao> {
         if r["draft"] == true || r["prerelease"] == true || tag.starts_with("v1.") {
             return None;
         }
-        let a = r["assets"].as_array()?.iter().find(|a| {
-            a["name"].as_str().is_some_and(|n| n.ends_with(".mrpack"))
-        })?;
-        Some(Versao {
-            tag: tag.into(),
-            url: a["browser_download_url"].as_str()?.into(),
-            hash: a["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")).map(|h| Hash::Sha256(h.into())),
-            tamanho: a["size"].as_u64().unwrap_or(0),
-        })
+        versao_de(r, |n| n.ends_with(".mrpack"))
     })
 }
 
@@ -191,13 +208,14 @@ mod testes {
                    "assets": [{"name": nome, "browser_download_url": "https://x", "size": 5, "digest": "sha256:ab"}]})
         };
         let lista = json!([
-            r("app-v1.0.0", false, "ModpackMadness.exe"),
+            r("app", false, "ModpackMadness.exe"),
             r("v2.1", true, "Modpack-Madness.mrpack"),
             r("v2.0", false, "Modpack-Madness.mrpack"),
             r("v1.3", false, "Modpack-Madness.mrpack")
         ]);
         let v = escolher(&lista).unwrap();
         assert_eq!((v.tag.as_str(), v.hash), ("v2.0", Some(Hash::Sha256("ab".into()))));
+        assert_eq!(escolher_app(&lista).unwrap().tag, "app");
         assert_eq!(escolher(&json!([r("v1.3", false, "Modpack-Madness.mrpack")])), None);
     }
 }

@@ -2,7 +2,8 @@
 
 use madness::instalar::Manifesto;
 use madness::launchers::{Fonte, Launcher, Trabalho};
-use madness::pacote::mais_nova;
+use madness::obter_launcher;
+use madness::pacote::consultar;
 use madness::rede::{sha512_bytes, Rede};
 use madness::Progresso;
 use serde_json::{json, Value};
@@ -33,12 +34,23 @@ impl Servidor {
             for mut c in l.incoming().flatten() {
                 let mut linhas = BufReader::new(c.try_clone().unwrap()).lines();
                 let alvo = linhas.next().unwrap().unwrap().split(' ').nth(1).unwrap().to_string();
-                while linhas.next().is_some_and(|l| l.is_ok_and(|l| !l.is_empty())) {}
+                let mut pular = 0;
+                while let Some(Ok(l)) = linhas.next().filter(|l| l.as_ref().is_ok_and(|l| !l.is_empty())) {
+                    if let Some(v) = l.to_lowercase().strip_prefix("range: bytes=") {
+                        pular = v.trim_end_matches('-').parse().unwrap();
+                    }
+                }
                 let corpo = p.lock().unwrap().get(&alvo).cloned();
-                r.lock().unwrap().push(alvo);
-                let (s, b) = corpo.map_or(("404 Nada", vec![]), |b| ("200 OK", b));
+                let (s, b) = match corpo {
+                    None => ("404 Nada", vec![]),
+                    Some(b) if pular > 0 => ("206 Parte", b[pular..].to_vec()),
+                    Some(b) => ("200 OK", b),
+                };
                 let _ = write!(c, "HTTP/1.1 {s}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", b.len());
-                let _ = c.write_all(&b);
+                // Arquivos "cai" perdem a conexão na metade na primeira vez.
+                let fim = if alvo.contains("cai") && pular == 0 { b.len() / 2 } else { b.len() };
+                let _ = c.write_all(&b[..fim]);
+                r.lock().unwrap().push(if pular > 0 { format!("{alvo}+{pular}") } else { alvo });
             }
         });
         Servidor { base, paginas, pedidos }
@@ -88,6 +100,8 @@ fn publicar(s: &Servidor, tag: &str, mods: &[(&str, &str)], dentro: &[(&str, &[u
 
 struct Pc {
     raiz: PathBuf,
+    livre: u64,
+    prog: Progresso,
 }
 
 impl Pc {
@@ -99,14 +113,14 @@ impl Pc {
         fs::create_dir_all(j.join("bin")).unwrap();
         fs::write(j.join("release"), "JAVA_VERSION=\"21.0.5\"\n").unwrap();
         fs::write(j.join("bin/javaw.exe"), "").unwrap();
-        Pc { raiz }
+        Pc { raiz, livre: u64::MAX, prog: Progresso::default() }
     }
     fn dados(&self) -> PathBuf {
         self.raiz.join("dados")
     }
     fn rodar(&self, s: &Servidor, l: Launcher, reparar: bool) -> Result<String, String> {
         let rede = Rede::para_teste()?;
-        let v = mais_nova(&rede, &format!("{}/api", s.base))?.expect("release");
+        let v = consultar(&rede, &format!("{}/api", s.base))?.pacote.expect("release");
         Trabalho {
             rede: &rede,
             launcher: l,
@@ -114,7 +128,8 @@ impl Pc {
             local: &self.raiz.join("local"),
             ram_mb: 8000,
             reparar,
-            prog: &Progresso::default(),
+            prog: &self.prog,
+            livre: &|_| Some(self.livre),
             api_java: &format!("{}/java", s.base),
             maven: &format!("{}/maven", s.base),
         }
@@ -269,4 +284,61 @@ fn sklauncher_preserva_outros_perfis() {
     assert_eq!(nosso["javaArgs"], "-Xmx4000M -XX:+UseG1GC");
     assert_eq!(p["selectedProfile"], "ModpackMadness-NeoForge");
     assert_eq!(ler(&Path::new(nosso["gameDir"].as_str().unwrap()).join("mods/a.jar")), "a1");
+}
+
+#[test]
+fn conexao_que_cai_continua_de_onde_parou() {
+    let (s, pc) = (Servidor::novo(), Pc::novo("cai"));
+    let conteudo = "x".repeat(200_000);
+    publicar(&s, "v2.0", &[("cai.jar", &conteudo)], &[]);
+    pc.rodar(&s, Launcher::Prism, false).unwrap();
+    assert_eq!(ler(&Launcher::Prism.jogo(&pc.dados()).join("mods/cai.jar")), conteudo);
+    assert!(s.pedidos().iter().any(|p| p.ends_with("+100000")), "deveria ter continuado");
+}
+
+#[test]
+fn sem_espaco_ou_cancelado_nao_mexe_em_nada() {
+    let (s, mut pc) = (Servidor::novo(), Pc::novo("espaco"));
+    publicar(&s, "v2.0", &[("a.jar", "a")], &[]);
+    pc.livre = 1000;
+    let e = pc.rodar(&s, Launcher::Prism, false).unwrap_err();
+    assert!(e.contains("Falta espaço"), "{e}");
+    pc.livre = u64::MAX;
+    pc.prog.cancelar.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(pc.rodar(&s, Launcher::Prism, false).unwrap_err(), madness::CANCELADO);
+    assert!(!pc.dados().exists());
+}
+
+#[test]
+fn baixa_o_instalador_do_launcher() {
+    let (s, pc) = (Servidor::novo(), Pc::novo("launcher"));
+    s.por("/setup", "MZ programa");
+    let r = json!({"tag_name": "11", "assets": [
+        {"name": "PrismLauncher-Windows-MSVC-arm64-Setup-11.exe", "browser_download_url": "http://x"},
+        {"name": "PrismLauncher-Windows-MSVC-Setup-11.exe", "browser_download_url": format!("{}/setup", s.base)}]});
+    s.por("/PrismLauncher/PrismLauncher/releases/latest", r.to_string());
+    let rede = Rede::para_teste().unwrap();
+    let f = obter_launcher::baixar(&rede, &s.base, Launcher::Prism, &pc.raiz, &pc.prog).unwrap();
+    assert_eq!(ler(&f), "MZ programa");
+    s.por("/setup", "<html>");
+    assert!(obter_launcher::baixar(&rede, &s.base, Launcher::Prism, &pc.raiz, &pc.prog).is_err());
+}
+
+#[cfg(windows)]
+#[test]
+fn jogo_aberto_e_percebido_antes_de_mexer() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (s, pc) = (Servidor::novo(), Pc::novo("aberto"));
+    let mods = Launcher::Prism.jogo(&pc.dados()).join("mods");
+    publicar(&s, "v2.0", &[("a.jar", "a1"), ("b.jar", "b1")], &[]);
+    pc.rodar(&s, Launcher::Prism, false).unwrap();
+    publicar(&s, "v2.1", &[("a.jar", "a2"), ("b.jar", "b2")], &[]);
+    // Como o Java abre: leitura e escrita liberadas, apagar não.
+    let preso = fs::OpenOptions::new().read(true).share_mode(3).open(mods.join("b.jar")).unwrap();
+    let e = pc.rodar(&s, Launcher::Prism, false).unwrap_err();
+    assert!(e.contains("Minecraft está aberto"), "{e}");
+    assert_eq!(ler(&mods.join("a.jar")), "a1");
+    drop(preso);
+    pc.rodar(&s, Launcher::Prism, false).unwrap();
+    assert_eq!(ler(&mods.join("b.jar")), "b2");
 }
