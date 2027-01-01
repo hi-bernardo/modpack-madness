@@ -108,7 +108,13 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: ModpackMadness
+      # O GitHub às vezes responde 500; insiste antes de desistir.
       - run: |
-          gh release view app >/dev/null 2>&1 || gh release create app --latest=false --target "$GITHUB_SHA" \
-            --title "App Modpack Madness" --notes "Instala e atualiza o modpack no Prism Launcher e no SKLauncher."
-          gh release upload app ModpackMadness.exe --clobber
+          publicar() {
+            gh release view app >/dev/null 2>&1 || gh release create app --latest=false --target "$GITHUB_SHA" \
+              --title "App Modpack Madness" \
+              --notes "Instala e atualiza o modpack no Prism Launcher e no SKLauncher." || return 1
+            gh release upload app ModpackMadness.exe --clobber
+          }
+          for espera in 5 20 60; do publicar && exit 0; sleep $espera; done
+          publicar
