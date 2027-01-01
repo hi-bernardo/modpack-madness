@@ -15,6 +15,14 @@ use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::time::Instant;
 
+/// Endereço das releases. Só a compilação de teste aceita outro, com http simples.
+fn consulta() -> (Res<Rede>, String) {
+    match std::env::var("MADNESS_API") {
+        Ok(api) if cfg!(debug_assertions) => (Rede::para_teste(), api),
+        _ => (Rede::nova(), pacote::API.into()),
+    }
+}
+
 pub fn arquivo_registro() -> PathBuf {
     sistema::pasta_do_app().join("registro.txt")
 }
@@ -193,7 +201,10 @@ impl Estado {
         let (tx, rx) = channel();
         self.avisos.push(rx);
         std::thread::spawn(move || {
-            let r = protegido(|| pacote::consultar(&Rede::nova()?.impaciente(), pacote::API));
+            let r = protegido(|| {
+                let (rede, api) = consulta();
+                pacote::consultar(&rede?.impaciente(), &api)
+            });
             // O app está velho se o publicado tiver outro hash.
             let velho = match &r {
                 Ok(Publicado { app: Some(Versao { hash: Some(Hash::Sha256(h)), .. }), .. }) => std::env::current_exe()
@@ -258,7 +269,7 @@ impl Estado {
             let r = protegido(|| {
                 let novo = sistema::pasta_do_app().join("app-novo.exe");
                 prog.etapa("Atualizando o app…", v.tamanho);
-                Rede::nova()?.baixar(&v.url, &novo, v.hash.as_ref(), &prog)?;
+                consulta().0?.baixar(&v.url, &novo, v.hash.as_ref(), &prog)?;
                 sistema::trocar_app(&novo)
             });
             let _ = tx.send(Aviso::App(r));
@@ -311,6 +322,8 @@ impl Estado {
         let feito = self.prog.feito.load(Relaxed);
         if etapa != self.etapa {
             registrar(&etapa);
+            // O launcher pode ter acabado de ser instalado.
+            self.olhar_pc();
             self.etapa = etapa;
             self.medida = (Instant::now(), feito);
             self.velocidade = 0.0;

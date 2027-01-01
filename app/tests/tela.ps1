@@ -14,8 +14,11 @@ public class U {
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, UIntPtr e);
   [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint a, uint b, IntPtr c, uint d);
 }
 "@
+# O Windows do CI vem com as animações desligadas.
+[U]::SystemParametersInfo(0x1043, 0, [IntPtr]1, 0) | Out-Null
 function Foto($nome) {
   $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
   $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height
@@ -63,7 +66,7 @@ try {
   [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
   Esperar 'Instalando o ' 90; Foto '3-instalando-launcher'
   Esperar 'arquivos' 240; Start-Sleep 4; Foto '4-baixando'
-  Esperar 'fim: ' 420; Start-Sleep -Milliseconds 500; Foto '5-pronto'
+  Esperar 'fim: ' 420; Start-Sleep -Milliseconds 300; Foto '5-pronto'
   if (-not (Select-String -Path $registro -SimpleMatch 'fim: Ok(' -Quiet)) { throw 'A instalação falhou' }
   Start-Sleep 3
   $p = Start-Process $Exe -PassThru; $p.WaitForExit(5000) | Out-Null

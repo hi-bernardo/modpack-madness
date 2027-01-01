@@ -4,15 +4,15 @@ Modpack privado para jogar com amigos, em Minecraft 1.21.1 com NeoForge. Roda no
 
 ### 🚀 Como instalar
 
-1. Tenha o Prism Launcher ou o SKLauncher instalado e aberto pelo menos uma vez.
-2. Baixe o [**ModpackMadness.exe**](https://github.com/hi-bernardo/modpack-madness/releases/download/app/ModpackMadness.exe) e abra. Se o Windows avisar que não conhece o app, clique em "Mais informações" e "Executar assim mesmo".
-3. Escolha o launcher e clique em **Instalar**.
+1. Baixe o [**ModpackMadness.exe**](https://github.com/hi-bernardo/modpack-madness/releases/download/app/ModpackMadness.exe) e abra. Se o Windows avisar que não conhece o app, clique em "Mais informações" e "Executar assim mesmo".
+2. Escolha o launcher e clique em **Instalar modpack**. Se você não tiver o launcher, o app oferece instalar.
+3. Clique em **Jogar**. Na primeira vez, o launcher pede para entrar com a sua conta.
 
-Para atualizar, abra o app de novo e clique em **Atualizar**. Ele baixa só o que mudou e não mexe em mundos, teclas e vídeo. Se algo quebrar, use **Reparar**.
+Para atualizar, abra o app de novo e clique em **Atualizar modpack**. Ele baixa só o que mudou e não mexe em mundos, teclas e vídeo. Se algo quebrar, use **Reparar**. Se der erro, **Ver registro** mostra o que aconteceu.
 
 ### 📦 Como publicar uma versão do modpack
 
-1. Exporte o pacote como `Modpack-Madness.mrpack`. Para testar antes, arraste o arquivo para cima do `ModpackMadness.exe`.
+1. Exporte o pacote como `Modpack-Madness.mrpack`. Para testar antes, arraste o arquivo para dentro da janela do app.
 2. Crie uma release com a tag da versão (`v2.0` em diante) e anexe o `.mrpack`. O app de todo mundo passa a mostrar a atualização, e o Discord recebe o aviso.
 
 O pacote pode ter um `madness.json` na raiz do zip, com os argumentos de Java e a memória conforme a RAM do PC:

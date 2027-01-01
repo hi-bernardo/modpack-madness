@@ -193,6 +193,7 @@ impl Tela {
         p.escala(0.0, 0.0, 1.0);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn link(&mut self, p: &Pintor, id: Id, direita: f32, y: f32, texto: &str, cor: Cor, ativo: bool) -> f32 {
         let l = p.medir(texto, 12.5, 600, None).0 + 2.0;
         let r = Ret(direita - l, y, l, 22.0);
@@ -349,8 +350,10 @@ impl Tela {
                 }
                 if e.trabalhando {
                     p.brilho(trilho.0 + l, trilho.1 + 3.0, 16.0, Cor(ROSA.0, 0.7));
-                    let passo = (self.relogio * 0.6).fract() * l;
-                    p.brilho(trilho.0 + passo, trilho.1 + 3.0, 10.0, Cor(BRANCO, 0.35));
+                    if self.animar {
+                        let passo = (self.relogio * 0.6).fract() * l;
+                        p.brilho(trilho.0 + passo, trilho.1 + 3.0, 10.0, Cor(BRANCO, 0.35));
+                    }
                     let pc = format!("{}%", (self.barra * 100.0) as u32);
                     p.texto(&pc, Ret(590.0, r.1 + 12.0, 80.0, 24.0), 15.5, 700, Lado::Direita, TEXTO);
                 }

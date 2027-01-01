@@ -42,6 +42,21 @@ jobs:
       - uses: actions/checkout@v4
       - run: cargo test --locked -- --include-ignored --nocapture
 
+      - run: |
+          cargo build --locked
+          ./tests/atualiza.ps1 -Exe target/debug/modpack-madness.exe -Saida "$PWD\telas"
+      - name: TEMPORARIO telas no log
+        if: always()
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          Get-ChildItem telas/*.png | ForEach-Object {
+            $i = [System.Drawing.Image]::FromFile($_.FullName)
+            $j = $_.FullName -replace 'png$', 'jpg'
+            $i.Save($j, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+            $b = [Convert]::ToBase64String([IO.File]::ReadAllBytes($j))
+            "@@INI $($_.BaseName)"; $b -split '(.{4000})' | Where-Object { $_ }; "@@FIM"
+          }
+
   # Usa a janela como um jogador num PC sem launcher nenhum.
   janela:
     needs: compilar
