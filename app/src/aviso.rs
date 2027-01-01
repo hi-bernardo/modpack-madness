@@ -43,7 +43,7 @@ pub fn tarefa(exe: &str) -> String {
 /// O aviso do Windows. Clicar abre o app pelo endereço `protocolo:`.
 pub fn mensagem(tag: &str, protocolo: &str) -> String {
     format!(
-        r#"<toast activationType="protocol" launch="{protocolo}:"><visual><binding template="ToastGeneric"><text>Saiu o Modpack Madness {}</text><text>Atualize antes de entrar no servidor. Seus mundos ficam como estão.</text></binding></visual><actions><action content="Abrir o app" activationType="protocol" arguments="{protocolo}:"/></actions></toast>"#,
+        r#"<toast activationType="protocol" launch="{protocolo}:"><visual><binding template="ToastGeneric"><text>Saiu o Modpack Madness {}</text><text>Atualize antes de entrar no servidor.</text></binding></visual><actions><action content="Abrir o app" activationType="protocol" arguments="{protocolo}:"/></actions></toast>"#,
         xml(tag)
     )
 }
