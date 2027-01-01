@@ -1,16 +1,31 @@
 ## 🛠️ THE-MODPACK-MADNESS
 
-Este é um modpack privado desenvolvido para jogar com amigos. Ele inclui um script automatizado que facilita todo o processo de configuração, baixando o launcher, a versão correta do Java, o modpack, além de aplicar atualizações e flags de performance automaticamente.
+Modpack privado para jogar com amigos, em Minecraft 1.21.1 com NeoForge. Roda no **Prism Launcher** e no **SKLauncher**.
 
-A base de mods é construída sobre o **Fabulously Optimized**, com modificações, adições e correções exclusivas de texturas feitas especificamente para este projeto.
+### 🚀 Como instalar
 
-O pacote está estruturado para rodar tanto no **Prism Launcher** quanto no **SKLauncher**.
+1. Tenha o Prism Launcher ou o SKLauncher instalado e aberto pelo menos uma vez.
+2. Baixe o [**ModpackMadness.exe**](https://github.com/hi-bernardo/modpack-madness/releases/download/app/ModpackMadness.exe) e abra. Se o Windows avisar que não conhece o app, clique em "Mais informações" e "Executar assim mesmo".
+3. Escolha o launcher e clique em **Instalar**.
 
----
+Para atualizar, abra o app de novo e clique em **Atualizar**. Ele baixa só o que mudou e não mexe em mundos, teclas e vídeo. Se algo quebrar, use **Reparar**.
 
-### 🚀 COMO INSTALAR O MODPACK
+### 📦 Como publicar uma versão do modpack
 
-Pressione <kbd>Win</kbd> ⊞ + <kbd>R</kbd> no seu teclado, copie e cole o código abaixo, dê enter e divirta-se:
+1. Exporte o pacote como `Modpack-Madness.mrpack`. Para testar antes, arraste o arquivo para cima do `ModpackMadness.exe`.
+2. Crie uma release com a tag da versão (`v2.0` em diante) e anexe o `.mrpack`. O app de todo mundo passa a mostrar a atualização, e o Discord recebe o aviso.
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/hi-bernardo/THE-MODPACK-MADNESS/refs/heads/main/install_madness.ps1 | iex"
+O pacote pode ter um `madness.json` na raiz do zip, com os argumentos de Java e a memória conforme a RAM do PC:
+
+```json
+{
+  "java_args": "-XX:+UseG1GC",
+  "memoria_mb": { "ate_8gb": 4096, "ate_16gb": 6144, "acima": 8192 }
+}
+```
+
+### 🔧 Desenvolvimento
+
+O app fica em [`app/`](app), em Rust, com janela nativa do Windows. `cargo test` roda os testes. A cada mudança na `main`, o GitHub Actions compila e troca o `.exe` do link acima.
+
+O `install_madness.ps1` é o instalador do pack antigo (Fabric 1.20.1) e não serve para este.

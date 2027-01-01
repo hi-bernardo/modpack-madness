@@ -1,0 +1,53 @@
+name: App
+
+on:
+  pull_request:
+    paths: ["app/**", ".github/workflows/app.yml"]
+  push:
+    branches: [main]
+    paths: ["app/**", ".github/workflows/app.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - name: Testes (inclui uma instalação de verdade)
+        run: cargo test --locked -- --include-ignored
+      - name: Compilar
+        run: |
+          cargo build --release --locked
+          Copy-Item target/release/modpack-madness.exe ModpackMadness.exe
+          Get-Item ModpackMadness.exe | Select-Object Length
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ModpackMadness
+          path: app/ModpackMadness.exe
+
+  # Mantém um link fixo para o .exe. Não vira a "latest", que é do modpack,
+  # e não dispara o aviso do Discord, porque é criada com o GITHUB_TOKEN.
+  publicar:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ModpackMadness
+      - run: |
+          gh release view app >/dev/null 2>&1 || gh release create app --latest=false --target "$GITHUB_SHA" \
+            --title "App Modpack Madness" --notes "Instala e atualiza o modpack no Prism Launcher e no SKLauncher."
+          gh release upload app ModpackMadness.exe --clobber

@@ -1,0 +1,272 @@
+//! Fluxo completo contra um servidor local, com pacotes feitos na hora.
+
+use madness::instalar::Manifesto;
+use madness::launchers::{Fonte, Launcher, Trabalho};
+use madness::pacote::mais_nova;
+use madness::rede::{sha512_bytes, Rede};
+use madness::Progresso;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::fs;
+use std::io::{BufRead, BufReader, Cursor, Write};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use zip::write::SimpleFileOptions;
+
+type Pedidos = Arc<Mutex<Vec<String>>>;
+
+struct Servidor {
+    base: String,
+    paginas: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+    pedidos: Pedidos,
+}
+
+impl Servidor {
+    fn novo() -> Servidor {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let paginas: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::default();
+        let pedidos: Pedidos = Arc::default();
+        let (p, r) = (paginas.clone(), pedidos.clone());
+        std::thread::spawn(move || {
+            for mut c in l.incoming().flatten() {
+                let mut linhas = BufReader::new(c.try_clone().unwrap()).lines();
+                let alvo = linhas.next().unwrap().unwrap().split(' ').nth(1).unwrap().to_string();
+                while linhas.next().is_some_and(|l| l.is_ok_and(|l| !l.is_empty())) {}
+                let corpo = p.lock().unwrap().get(&alvo).cloned();
+                r.lock().unwrap().push(alvo);
+                let (s, b) = corpo.map_or(("404 Nada", vec![]), |b| ("200 OK", b));
+                let _ = write!(c, "HTTP/1.1 {s}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", b.len());
+                let _ = c.write_all(&b);
+            }
+        });
+        Servidor { base, paginas, pedidos }
+    }
+    fn por(&self, caminho: &str, b: impl Into<Vec<u8>>) {
+        self.paginas.lock().unwrap().insert(caminho.into(), b.into());
+    }
+    fn pedidos(&self) -> Vec<String> {
+        let mut v = std::mem::take(&mut *self.pedidos.lock().unwrap());
+        v.sort();
+        v
+    }
+}
+
+fn zipar(arquivos: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut z = zip::ZipWriter::new(Cursor::new(vec![]));
+    for (n, b) in arquivos {
+        z.start_file(*n, SimpleFileOptions::default()).unwrap();
+        z.write_all(b).unwrap();
+    }
+    z.finish().unwrap().into_inner()
+}
+
+/// Publica uma versão com os mods dados (nome, conteúdo) e arquivos internos.
+fn publicar(s: &Servidor, tag: &str, mods: &[(&str, &str)], dentro: &[(&str, &[u8])]) {
+    let mut files: Vec<Value> = mods
+        .iter()
+        .map(|(n, c)| {
+            s.por(&format!("/{n}-{c}"), *c);
+            json!({"path": format!("mods/{n}"), "fileSize": c.len(),
+                   "hashes": {"sha1": "", "sha512": sha512_bytes(c.as_bytes())},
+                   "downloads": [format!("{}/{n}-{c}", s.base)]})
+        })
+        .collect();
+    files.push(json!({"path": "mods/servidor.jar", "env": {"client": "unsupported", "server": "required"}}));
+    let indice = json!({"formatVersion": 1, "game": "minecraft", "versionId": tag, "files": files,
+        "dependencies": {"minecraft": "1.21.1", "neoforge": "21.1.269"}})
+    .to_string();
+    let extra = br#"{"java_args": "-XX:+UseG1GC", "memoria_mb": {"ate_8gb": 4000}}"#;
+    let mut tudo: Vec<(&str, &[u8])> = vec![("modrinth.index.json", indice.as_bytes()), ("madness.json", extra)];
+    tudo.extend_from_slice(dentro);
+    s.por("/pack", zipar(&tudo));
+    let api = json!([{"tag_name": tag, "draft": false, "prerelease": false,
+        "assets": [{"name": "Modpack-Madness.mrpack", "browser_download_url": format!("{}/pack", s.base)}]}]);
+    s.por("/api", api.to_string());
+}
+
+struct Pc {
+    raiz: PathBuf,
+}
+
+impl Pc {
+    fn novo(nome: &str) -> Pc {
+        let raiz = std::env::temp_dir().join(format!("madness-{nome}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&raiz);
+        // Java já presente, como deixado pelo instalador antigo.
+        let j = raiz.join("local/GraalVM/jdk-21");
+        fs::create_dir_all(j.join("bin")).unwrap();
+        fs::write(j.join("release"), "JAVA_VERSION=\"21.0.5\"\n").unwrap();
+        fs::write(j.join("bin/javaw.exe"), "").unwrap();
+        Pc { raiz }
+    }
+    fn dados(&self) -> PathBuf {
+        self.raiz.join("dados")
+    }
+    fn rodar(&self, s: &Servidor, l: Launcher, reparar: bool) -> Result<String, String> {
+        let rede = Rede::para_teste()?;
+        let v = mais_nova(&rede, &format!("{}/api", s.base))?.expect("release");
+        Trabalho {
+            rede: &rede,
+            launcher: l,
+            dados: &self.dados(),
+            local: &self.raiz.join("local"),
+            ram_mb: 8000,
+            reparar,
+            prog: &Progresso::default(),
+            api_java: &format!("{}/java", s.base),
+            maven: &format!("{}/maven", s.base),
+        }
+        .executar(Fonte::Publicada(&v))
+    }
+}
+
+impl Drop for Pc {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.raiz);
+    }
+}
+
+fn ler(p: &Path) -> String {
+    fs::read_to_string(p).unwrap_or_else(|_| "<não existe>".into())
+}
+
+#[test]
+fn prism_instala_atualiza_e_repara() {
+    let (s, pc) = (Servidor::novo(), Pc::novo("prism"));
+    let inst = pc.dados().join("instances/ModpackMadness-NeoForge");
+    let jogo = inst.join(".minecraft");
+
+    let v1: &[(&str, &[u8])] = &[
+        ("overrides/config/a.toml", b"a1"),
+        ("overrides/config/b.toml", b"b1"),
+        ("overrides/options.txt", b"padrao"),
+        ("client-overrides/config/b.toml", b"b-cliente"),
+    ];
+    publicar(&s, "v2.0", &[("fica.jar", "fica"), ("muda.jar", "m1"), ("sai.jar", "sai")], v1);
+    assert_eq!(pc.rodar(&s, Launcher::Prism, false).unwrap(), "v2.0");
+    assert_eq!(ler(&jogo.join("mods/muda.jar")), "m1");
+    assert_eq!(ler(&jogo.join("config/b.toml")), "b-cliente");
+    assert!(!jogo.join("mods/servidor.jar").exists());
+    assert!(!jogo.join(".madness-tmp").exists());
+    let cfg = ler(&inst.join("instance.cfg"));
+    for l in ["MaxMemAlloc=4000", "JvmArgs=-XX:+UseG1GC", "OverrideJavaLocation=true", "name=Modpack Madness"] {
+        assert!(cfg.lines().any(|x| x == l), "{l}\n{cfg}");
+    }
+    let mmc: Value = serde_json::from_str(&ler(&inst.join("mmc-pack.json"))).unwrap();
+    assert_eq!(mmc["components"][1], json!({"uid": "net.neoforged", "version": "21.1.269"}));
+
+    // O jogador joga, muda coisas e coloca um mod próprio.
+    for (c, t) in [
+        ("options.txt", "teclas dele"),
+        ("config/a.toml", "a dele"),
+        ("config/b.toml", "b dele"),
+        ("saves/mundo/level.dat", "mundo"),
+        ("mods/extra.jar", "extra"),
+    ] {
+        fs::create_dir_all(jogo.join(c).parent().unwrap()).unwrap();
+        fs::write(jogo.join(c), t).unwrap();
+    }
+    fs::write(inst.join("instance.cfg"), cfg.replace("MaxMemAlloc=4000", "MaxMemAlloc=5000")).unwrap();
+    s.pedidos();
+
+    let v2: &[(&str, &[u8])] = &[
+        ("overrides/config/a.toml", b"a1"),
+        ("overrides/config/b.toml", b"b2"),
+        ("overrides/options.txt", b"padrao novo"),
+    ];
+    publicar(&s, "v2.1", &[("fica.jar", "fica"), ("muda.jar", "m2"), ("novo.jar", "novo")], v2);
+    assert_eq!(pc.rodar(&s, Launcher::Prism, false).unwrap(), "v2.1");
+    // Só baixou o que mudou.
+    assert_eq!(s.pedidos(), ["/api", "/muda.jar-m2", "/novo.jar-novo", "/pack"]);
+    for (c, t) in [
+        ("options.txt", "teclas dele"),
+        ("config/a.toml", "a dele"),
+        ("config/b.toml", "b2"),
+        ("saves/mundo/level.dat", "mundo"),
+        ("mods/extra.jar", "extra"),
+        ("mods/muda.jar", "m2"),
+        ("mods/novo.jar", "novo"),
+        ("mods/sai.jar", "<não existe>"),
+    ] {
+        assert_eq!(ler(&jogo.join(c)), t, "{c}");
+    }
+    assert!(ler(&inst.join("instance.cfg")).contains("MaxMemAlloc=5000"));
+
+    // Mod corrompido com o mesmo tamanho: só o reparo percebe.
+    fs::write(jogo.join("mods/fica.jar"), "f1ca").unwrap();
+    pc.rodar(&s, Launcher::Prism, true).unwrap();
+    assert_eq!(ler(&jogo.join("mods/fica.jar")), "fica");
+    assert_eq!(ler(&jogo.join("config/a.toml")), "a1");
+    assert_eq!(ler(&jogo.join("options.txt")), "teclas dele");
+    assert_eq!(ler(&jogo.join("mods/extra.jar.disabled")), "extra");
+    assert_eq!(ler(&jogo.join("saves/mundo/level.dat")), "mundo");
+}
+
+#[test]
+fn download_ruim_nao_estraga_o_que_esta_instalado() {
+    let (s, pc) = (Servidor::novo(), Pc::novo("ruim"));
+    let jogo = Launcher::Prism.jogo(&pc.dados());
+    publicar(&s, "v2.0", &[("a.jar", "a1"), ("b.jar", "b1")], &[]);
+    pc.rodar(&s, Launcher::Prism, false).unwrap();
+
+    publicar(&s, "v2.1", &[("a.jar", "a2"), ("b.jar", "b2")], &[]);
+    s.por("/b.jar-b2", "lixo");
+    let e = pc.rodar(&s, Launcher::Prism, false).unwrap_err();
+    assert!(e.contains("corrompido"), "{e}");
+    assert_eq!((ler(&jogo.join("mods/a.jar")), ler(&jogo.join("mods/b.jar"))), ("a1".into(), "b1".into()));
+    assert_eq!(Manifesto::ler(&jogo).unwrap().versao, "v2.0");
+
+    // Ao tentar de novo, aproveita o que já tinha baixado.
+    s.por("/b.jar-b2", "b2");
+    s.pedidos();
+    pc.rodar(&s, Launcher::Prism, false).unwrap();
+    assert_eq!(s.pedidos(), ["/api", "/b.jar-b2", "/pack"]);
+    assert_eq!(ler(&jogo.join("mods/b.jar")), "b2");
+}
+
+#[test]
+fn pacote_malicioso_e_recusado() {
+    let (s, pc) = (Servidor::novo(), Pc::novo("fora"));
+    publicar(&s, "v2.0", &[("../../fora.jar", "x")], &[]);
+    assert!(pc.rodar(&s, Launcher::Prism, false).unwrap_err().contains("Caminho inválido"));
+    assert!(!pc.dados().exists());
+}
+
+#[test]
+fn mod_desativado_continua_desativado() {
+    let (s, pc) = (Servidor::novo(), Pc::novo("desativado"));
+    let mods = Launcher::Prism.jogo(&pc.dados()).join("mods");
+    publicar(&s, "v2.0", &[("a.jar", "a1")], &[]);
+    pc.rodar(&s, Launcher::Prism, false).unwrap();
+    fs::rename(mods.join("a.jar"), mods.join("a.jar.disabled")).unwrap();
+    publicar(&s, "v2.1", &[("a.jar", "a1"), ("b.jar", "b")], &[]);
+    pc.rodar(&s, Launcher::Prism, false).unwrap();
+    assert!(!mods.join("a.jar").exists() && mods.join("b.jar").exists());
+    pc.rodar(&s, Launcher::Prism, true).unwrap();
+    assert!(mods.join("a.jar").exists() && !mods.join("a.jar.disabled").exists());
+}
+
+#[test]
+fn sklauncher_preserva_outros_perfis() {
+    let (s, pc) = (Servidor::novo(), Pc::novo("sk"));
+    let mc = pc.dados();
+    // NeoForge já instalado; a instalação de verdade é testada em `real.rs`.
+    let v = mc.join("versions/neoforge-21.1.269");
+    fs::create_dir_all(&v).unwrap();
+    fs::write(v.join("neoforge-21.1.269.json"), "{}").unwrap();
+    // Com BOM, como o instalador antigo gravava.
+    let antigo = "\u{feff}{\"profiles\":{\"abc\":{\"name\":\"Outro\"}},\"clientToken\":\"t\",\"version\":6}";
+    fs::write(mc.join("launcher_profiles.json"), antigo).unwrap();
+    publicar(&s, "v2.0", &[("a.jar", "a1")], &[]);
+    pc.rodar(&s, Launcher::Sk, false).unwrap();
+
+    let p: Value = serde_json::from_str(&ler(&mc.join("launcher_profiles.json"))).unwrap();
+    assert_eq!((&p["profiles"]["abc"]["name"], &p["clientToken"]), (&json!("Outro"), &json!("t")));
+    let nosso = &p["profiles"]["ModpackMadness-NeoForge"];
+    assert_eq!(nosso["lastVersionId"], "neoforge-21.1.269");
+    assert_eq!(nosso["javaArgs"], "-Xmx4000M -XX:+UseG1GC");
+    assert_eq!(p["selectedProfile"], "ModpackMadness-NeoForge");
+    assert_eq!(ler(&Path::new(nosso["gameDir"].as_str().unwrap()).join("mods/a.jar")), "a1");
+}
