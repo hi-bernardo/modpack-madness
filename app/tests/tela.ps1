@@ -57,11 +57,11 @@ $z.Dispose()
 
 $app = Start-Process $Exe -ArgumentList "`"$pack`"" -PassThru
 try {
-  Start-Sleep 5; $app.Refresh()
+  Start-Sleep -Milliseconds 400; Foto '0-abrindo'; Start-Sleep 5; $app.Refresh()
   [U]::SetForegroundWindow($app.MainWindowHandle) | Out-Null
-  if ($Launcher -eq 'sk') { Clicar 500 150 } else { Clicar 200 150 }
-  Mirar 260 376; Foto '1-inicio'
-  Clicar 260 376; Start-Sleep 1; Foto '2-falta-launcher'
+  if ($Launcher -eq 'sk') { Clicar 400 190 } else { Clicar 400 146 }
+  Mirar 400 370; Foto '1-inicio'
+  Clicar 400 370; Start-Sleep 1; Foto '2-falta-launcher'
   # Primeiro botão do aviso: instalar o launcher.
   [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
   Esperar 'Instalando o ' 90; Foto '3-instalando-launcher'
@@ -73,7 +73,7 @@ try {
   if (-not $p.HasExited) { throw 'Dois apps abertos ao mesmo tempo' }
   $app.Refresh(); $cpu = $app.TotalProcessorTime; Start-Sleep 5; $app.Refresh()
   "CPU com a janela em foco: {0:P1} de um núcleo; memória {1:N0} MB" -f (($app.TotalProcessorTime - $cpu).TotalSeconds / 5), ($app.PrivateMemorySize64 / 1MB)
-  Clicar 260 376
+  Clicar 400 370
   if (-not $app.WaitForExit(15000)) { Foto 'travado'; throw 'O app não fechou ao jogar' }
   Start-Sleep 20; Foto '6-launcher'
   $nome = if ($Launcher -eq 'sk') { 'sklauncher|javaw' } else { 'prismlauncher' }

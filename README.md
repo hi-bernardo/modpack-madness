@@ -4,7 +4,13 @@ Modpack privado para jogar com amigos, em Minecraft 1.21.1 com NeoForge. Roda no
 
 ### 🚀 Como instalar
 
-1. Baixe o [**ModpackMadness.exe**](https://github.com/hi-bernardo/modpack-madness/releases/download/app/ModpackMadness.exe) e abra. Se o Windows avisar que não conhece o app, clique em "Mais informações" e "Executar assim mesmo".
+1. Aperte <kbd>Win</kbd> + <kbd>R</kbd>, cole o comando abaixo e dê Enter. Ele baixa o app e já abre. O mesmo comando serve para abrir de novo.
+
+   ```powershell
+   powershell "$e=$env:LOCALAPPDATA+'\ModpackMadness.exe';curl.exe -fLo ($e+'.novo') https://github.com/hi-bernardo/modpack-madness/releases/download/app/ModpackMadness.exe;if($?){mv -fo ($e+'.novo') $e};start $e"
+   ```
+
+   Se preferir, [baixe o ModpackMadness.exe](https://github.com/hi-bernardo/modpack-madness/releases/download/app/ModpackMadness.exe) e abra. Nesse caso o Windows pode avisar que não conhece o app: clique em "Mais informações" e "Executar assim mesmo".
 2. Escolha o launcher e clique em **Instalar modpack**. Se você não tiver o launcher, o app oferece instalar.
 3. Clique em **Jogar**. Na primeira vez, o launcher pede para entrar com a sua conta.
 
