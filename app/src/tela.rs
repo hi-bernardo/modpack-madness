@@ -7,6 +7,7 @@
 
 use crate::estado::{Acao, Estado};
 use crate::pintor::{Cor, Lado, Pintor, Ret, LHAMA};
+use crate::sistema;
 use madness::launchers::Launcher;
 use std::collections::HashMap;
 
@@ -270,7 +271,7 @@ impl Tela {
         for (linha, palavra) in ["MODPACK", "MADNESS"].into_iter().enumerate() {
             for (i, c) in palavra.chars().enumerate() {
                 let v = mola((self.relogio - 0.05 * (i + linha * 3) as f32) / 0.45);
-                let (x, y) = (E + i as f32 * 6.0 * t, 26.0 + linha as f32 * 43.0 - (1.0 - v) * 90.0);
+                let (x, y) = (E + i as f32 * 6.0 * t, 26.0 + linha as f32 * 43.0 - ((1.0 - v) * 90.0).round());
                 for (ly, bits) in letra(c).into_iter().enumerate() {
                     // Pixels vizinhos viram uma faixa só, para não aparecer emenda.
                     let mut lx = 0;
@@ -337,7 +338,9 @@ impl Tela {
             self.anel(p, Id::Cartao(i), r, TIJOLO);
         }
         let l = self.link(p, Id::Pasta, D, 220.0, Lado::Direita, "Mudar pasta", !e.trabalhando);
+        // Mais curto, e é como o Windows aceita o caminho.
         let pasta = e.dados().display().to_string();
+        let pasta = pasta.replace(&*sistema::pasta("APPDATA").to_string_lossy(), "%APPDATA%");
         p.texto(&pasta, Ret(E, 220.0, L - l - 16.0, 20.0), 14.0, 400, Lado::Esquerda, MARROM);
     }
 
