@@ -314,7 +314,7 @@ impl Estado {
                     }
                 }
                 Aviso::App(r) => {
-                    registrar(&format!("app: {r:?}"));
+                    registrar(&format!("app: {:?}", r.as_ref().map(|_| "trocado")));
                     self.trabalhando = false;
                 }
             }
