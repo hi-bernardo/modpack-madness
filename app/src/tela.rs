@@ -27,6 +27,8 @@ const L: f32 = D - E;
 pub const FUNDO: u32 = 0x0F1233;
 const NOITE: Cor = Cor(FUNDO, 1.0);
 const LA: Cor = Cor(0xF4E2B5, 1.0);
+/// Fundo dos balões de fala.
+const PAPEL: Cor = Cor(0xFFF6DC, 1.0);
 const LA_ESCURA: Cor = Cor(0xDFC48F, 1.0);
 const MARROM: Cor = Cor(0x6A4B3C, 1.0);
 const TIJOLO: Cor = Cor(0xB23A2E, 1.0);
@@ -438,21 +440,27 @@ impl Tela {
         let r = Ret(x, y, l, a);
         p.caixa(Ret(r.0 + 7.0, r.1 + 7.0, r.2, r.3), LA_ESCURA.misturar(MARROM, 0.5));
         p.caixa(r, NOITE);
-        // Rabicho em degraus, no tamanho dos pixels do desenho.
-        for i in 0..6 {
-            let n = i as f32;
-            p.caixa(Ret(x - (n + 1.0) * PX, boca.1 - 21.0 + n * PX, PX + 0.3, 42.0 - n * PX), NOITE);
-        }
+        // Rabicho em degraus, no tamanho dos pixels do desenho, primeiro o contorno.
+        let degraus = |folga: f32, cor: Cor| {
+            for i in 0..6 {
+                let n = i as f32;
+                let alto = 42.0 - n * PX - 2.0 * folga;
+                p.caixa(Ret(x - (n + 1.0) * PX + folga, boca.1 - 21.0 + n * PX + folga, PX + 0.3, alto), cor);
+            }
+        };
+        degraus(-3.0, NOITE);
+        p.caixa(r.crescer(-3.0), PAPEL);
+        degraus(3.0, PAPEL);
         let xx = x + 26.0;
-        p.texto(&m.titulo, Ret(xx, y + 18.0, dentro, 32.0), 18.0, 600, Lado::Esquerda, LA);
-        p.paragrafo(&m.corpo, Ret(xx, y + 56.0, dentro, corpo + 2.0), 14.0, LA_ESCURA);
+        p.texto(&m.titulo, Ret(xx, y + 18.0, dentro, 32.0), 18.0, 600, Lado::Esquerda, NOITE);
+        p.paragrafo(&m.corpo, Ret(xx, y + 56.0, dentro, corpo + 2.0), 14.0, MARROM);
         let mut by = y + 62.0 + corpo + 14.0;
         for (i, (texto, _)) in m.botoes.iter().enumerate() {
             if i == 0 {
                 self.botao(p, Id::Botao(i), Ret(xx, by, dentro, 46.0), texto, self.modal_aberto);
                 by += 54.0;
             } else {
-                self.vazado(p, Id::Botao(i), Ret(xx, by, dentro, 38.0), texto, LA, NOITE, self.modal_aberto);
+                self.vazado(p, Id::Botao(i), Ret(xx, by, dentro, 38.0), texto, NOITE, PAPEL, self.modal_aberto);
                 by += 46.0;
             }
         }
