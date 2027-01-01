@@ -45,17 +45,12 @@ jobs:
       - run: |
           cargo build --locked
           ./tests/atualiza.ps1 -Exe target/debug/modpack-madness.exe -Saida "$PWD\telas"
-      - name: TEMPORARIO telas no log
+      - uses: actions/upload-artifact@v4
         if: always()
-        run: |
-          Add-Type -AssemblyName System.Drawing
-          Get-ChildItem telas/*.png | ForEach-Object {
-            $i = [System.Drawing.Image]::FromFile($_.FullName)
-            $j = $_.FullName -replace 'png$', 'jpg'
-            $i.Save($j, [System.Drawing.Imaging.ImageFormat]::Jpeg)
-            $b = [Convert]::ToBase64String([IO.File]::ReadAllBytes($j))
-            "@@INI $($_.BaseName)"; $b -split '(.{4000})' | Where-Object { $_ }; "@@FIM"
-          }
+        with:
+          name: telas-atualiza
+          path: app/telas
+          if-no-files-found: ignore
 
   # Usa a janela como um jogador num PC sem launcher nenhum.
   janela:
@@ -78,17 +73,6 @@ jobs:
         with:
           name: telas-${{ matrix.launcher }}
           path: app/telas
-      - name: TEMPORARIO telas no log
-        if: always()
-        run: |
-          Add-Type -AssemblyName System.Drawing
-          Get-ChildItem telas/*.png | ForEach-Object {
-            $i = [System.Drawing.Image]::FromFile($_.FullName)
-            $j = $_.FullName -replace 'png$', 'jpg'
-            $i.Save($j, [System.Drawing.Imaging.ImageFormat]::Jpeg)
-            $b = [Convert]::ToBase64String([IO.File]::ReadAllBytes($j))
-            "@@INI $($_.BaseName)"; $b -split '(.{4000})' | Where-Object { $_ }; "@@FIM"
-          }
 
   # Mantém um link fixo para o .exe. Não vira a "latest", que é do modpack,
   # e não dispara o aviso do Discord, porque é criada com o GITHUB_TOKEN.
