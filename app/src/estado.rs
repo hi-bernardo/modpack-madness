@@ -28,7 +28,13 @@ pub fn arquivo_registro() -> PathBuf {
 }
 
 /// Anota no registro, para dar para descobrir o que houve no PC de um amigo.
+/// A pasta do usuário é trocada por %USERPROFILE%, para o nome dele não ir junto.
 pub fn registrar(s: &str) {
+    let casa = sistema::pasta("USERPROFILE").to_string_lossy().into_owned();
+    let mut s = s.to_string();
+    if !casa.is_empty() {
+        s = s.replace(&casa, "%USERPROFILE%").replace(&casa.replace('\\', "\\\\"), "%USERPROFILE%");
+    }
     let arq = arquivo_registro();
     let _ = std::fs::create_dir_all(sistema::pasta_do_app());
     if std::fs::metadata(&arq).is_ok_and(|m| m.len() > 200_000) {
@@ -231,7 +237,7 @@ impl Estado {
     pub fn instalar(&mut self, reparar: bool) {
         let (versao, arquivo) = (self.publicado().cloned(), self.arquivo.clone());
         let (launcher, dados, tem_exe) = (self.launcher, self.dados(), self.atual().exe.is_some());
-        registrar(&format!("instalar: {} em {}, reparar={reparar}", launcher.nome(), dados.display()));
+        registrar(&format!("instalar: {}, reparar={reparar}", launcher.nome()));
         let (tx, prog) = self.comecar();
         std::thread::spawn(move || {
             let r = protegido(|| {

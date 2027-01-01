@@ -51,6 +51,14 @@ jobs:
           name: telas-atualiza
           path: app/telas
           if-no-files-found: ignore
+      - name: TEMPORARIO
+        if: always()
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          Get-ChildItem telas/*.png | ForEach-Object {
+            $b = [Convert]::ToBase64String([IO.File]::ReadAllBytes($_.FullName))
+            "@@INI $($_.BaseName)"; $b -split '(.{4000})' | Where-Object { $_ }; "@@FIM"
+          }
 
   # Usa a janela como um jogador num PC sem launcher nenhum.
   janela:
@@ -73,6 +81,14 @@ jobs:
         with:
           name: telas-${{ matrix.launcher }}
           path: app/telas
+      - name: TEMPORARIO
+        if: always()
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          Get-ChildItem telas/*.png | ForEach-Object {
+            $b = [Convert]::ToBase64String([IO.File]::ReadAllBytes($_.FullName))
+            "@@INI $($_.BaseName)"; $b -split '(.{4000})' | Where-Object { $_ }; "@@FIM"
+          }
 
   # Mantém um link fixo para o .exe. Não vira a "latest", que é do modpack,
   # e não dispara o aviso do Discord, porque é criada com o GITHUB_TOKEN.

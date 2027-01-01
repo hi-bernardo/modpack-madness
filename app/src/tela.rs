@@ -1,23 +1,38 @@
 //! Desenho da janela: cada quadro é pintado a partir do estado, e as áreas
 //! clicáveis são anotadas enquanto se pinta.
+//!
+//! A identidade vem do desenho da lhama: as cores são as dele, tudo é reto e
+//! chapado como pixel art, o andamento é o colar dela e os avisos são falas dela. Uma cor só chama a atenção,
+//! a da ação principal e do andamento. Texto em dois tamanhos: 18 e 14.
 
 use crate::estado::{Acao, Estado};
-use crate::pintor::{Cor, Lado, Pintor, Ret};
+use crate::pintor::{Cor, Lado, Pintor, Ret, LHAMA};
 use madness::launchers::Launcher;
 use std::collections::HashMap;
 
-pub const LARGURA: f32 = 720.0;
-pub const ALTURA: f32 = 452.0;
+/// Cada pixel do desenho vira um quadrado de 7, e os 64 dão a altura da janela.
+const PX: f32 = 7.0;
+/// Colunas do desenho que aparecem: a lhama inteira e o que a mão dela quase alcança.
+const COLUNAS: (usize, usize) = (18, 54);
+const ARTE: f32 = (COLUNAS.1 - COLUNAS.0) as f32 * PX;
 
-pub const FUNDO: u32 = 0x0F0C18;
-const TEXTO: Cor = Cor(0xF5F2FB, 1.0);
-const APAGADO: Cor = Cor(0xA59CBA, 1.0);
-const BRANCO: u32 = 0xFFFFFF;
-const ROXO: Cor = Cor(0x8B5CF6, 1.0);
-const ROSA: Cor = Cor(0xEC4899, 1.0);
-const VERDE: Cor = Cor(0x34D399, 1.0);
-const AMARELO: Cor = Cor(0xFBBF24, 1.0);
-const VERMELHO: Cor = Cor(0xF87171, 1.0);
+pub const LARGURA: f32 = 720.0;
+pub const ALTURA: f32 = 64.0 * PX;
+/// Margens da coluna da direita.
+const E: f32 = ARTE + 28.0;
+const D: f32 = LARGURA - 28.0;
+const L: f32 = D - E;
+
+/// Azul do céu do desenho; também é a cor da barra de título.
+pub const FUNDO: u32 = 0x0F1233;
+const NOITE: Cor = Cor(FUNDO, 1.0);
+const LA: Cor = Cor(0xF4E2B5, 1.0);
+const LA_ESCURA: Cor = Cor(0xDFC48F, 1.0);
+const MARROM: Cor = Cor(0x6A4B3C, 1.0);
+const TIJOLO: Cor = Cor(0xB23A2E, 1.0);
+const TIJOLO_ESCURO: Cor = Cor(0x741F22, 1.0);
+/// Contas do colar.
+const QUANTAS: usize = 24;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Id {
@@ -48,16 +63,6 @@ pub struct Modal {
     pub botoes: Vec<(String, Ato)>,
 }
 
-struct Particula {
-    x: f32,
-    y: f32,
-    vx: f32,
-    vy: f32,
-    lado: f32,
-    cor: Cor,
-    vida: f32,
-}
-
 pub struct Tela {
     pub areas: Vec<(Ret, Id)>,
     pub sobre: Option<Id>,
@@ -68,11 +73,14 @@ pub struct Tela {
     /// Falso quando o Windows está com as animações desligadas.
     pub animar: bool,
     valores: HashMap<(Id, u8), f32>,
-    entrada: f32,
+    /// Segundos desde que a janela abriu.
+    relogio: f32,
     modal_v: f32,
     barra: f32,
-    relogio: f32,
-    festa: Vec<Particula>,
+    /// Segundos que restam da onda no colar quando um trabalho termina.
+    festa: f32,
+    /// Pixels escuros das lentes dos óculos, por onde passa o reflexo.
+    lentes: Vec<(usize, usize)>,
     /// Algum valor ainda está mudando neste quadro.
     movendo: bool,
     dt: f32,
@@ -83,9 +91,32 @@ fn suave(t: f32) -> f32 {
     1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
 }
 
-/// Número pseudoaleatório fixo por índice, de 0 a 1.
-fn sorte(i: usize, s: f32) -> f32 {
-    ((i as f32 * 12.9898 + s * 78.233).sin() * 43758.547).fract().abs()
+/// Passa um pouco do ponto e volta, de 0 a 1.
+fn mola(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0) - 1.0;
+    1.0 + 2.7 * t * t * t + 1.7 * t * t
+}
+
+fn lentes() -> Vec<(usize, usize)> {
+    let escuro = |x: usize, y: usize| LHAMA[(y * 64 + x) * 4..][..3].iter().map(|c| *c as u32).sum::<u32>() < 260;
+    (20..27).flat_map(|y| (COLUNAS.0 + 1..42).map(move |x| (x, y))).filter(|(x, y)| escuro(*x, *y)).collect()
+}
+
+/// Letras do título, 5 por 7.
+fn letra(c: char) -> [u8; 7] {
+    match c {
+        'M' => [0b10001, 0b11011, 0b11111, 0b10101, 0b10001, 0b10001, 0b10001],
+        'O' => [0b01110, 0b11011, 0b10001, 0b10001, 0b10001, 0b11011, 0b01110],
+        'D' => [0b11110, 0b11011, 0b10001, 0b10001, 0b10001, 0b11011, 0b11110],
+        'P' => [0b11110, 0b11011, 0b10001, 0b11011, 0b11110, 0b11000, 0b11000],
+        'A' => [0b01110, 0b11011, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
+        'C' => [0b01111, 0b11000, 0b10000, 0b10000, 0b10000, 0b11000, 0b01111],
+        'K' => [0b10011, 0b10110, 0b11100, 0b11000, 0b11100, 0b10110, 0b10011],
+        'N' => [0b10001, 0b11001, 0b11101, 0b10111, 0b10011, 0b10001, 0b10001],
+        'E' => [0b11111, 0b11000, 0b11000, 0b11110, 0b11000, 0b11000, 0b11111],
+        'S' => [0b01111, 0b11000, 0b11000, 0b01110, 0b00011, 0b00011, 0b11110],
+        _ => [0; 7],
+    }
 }
 
 impl Tela {
@@ -99,11 +130,11 @@ impl Tela {
             modal_aberto: false,
             animar,
             valores: HashMap::new(),
-            entrada: if animar { 0.0 } else { 1.0 },
+            relogio: 0.0,
             modal_v: 0.0,
             barra: 0.0,
-            relogio: 0.0,
-            festa: vec![],
+            festa: 0.0,
+            lentes: lentes(),
             movendo: true,
             dt: 0.0,
         }
@@ -120,25 +151,7 @@ impl Tela {
     }
 
     pub fn festejar(&mut self) {
-        if !self.animar {
-            return;
-        }
-        let cores = [ROXO, ROSA, VERDE, AMARELO, Cor(0x38BDF8, 1.0)];
-        self.festa = (0..90)
-            .map(|i| {
-                let ang = sorte(i, 1.0) * std::f32::consts::TAU;
-                let v = 120.0 + sorte(i, 2.0) * 420.0;
-                Particula {
-                    x: LARGURA / 2.0,
-                    y: 300.0,
-                    vx: ang.cos() * v,
-                    vy: ang.sin() * v - 260.0,
-                    lado: 4.0 + sorte(i, 3.0) * 6.0,
-                    cor: cores[i % cores.len()],
-                    vida: 1.2 + sorte(i, 4.0),
-                }
-            })
-            .collect();
+        self.festa = 1.6;
     }
 
     /// Aproxima um valor do alvo, no mesmo ritmo em qualquer taxa de quadros.
@@ -152,7 +165,7 @@ impl Tela {
 
     fn valor(&mut self, id: Id, qual: u8, alvo: f32) -> f32 {
         let v = self.valores.get(&(id, qual)).copied().unwrap_or(alvo);
-        let n = self.ir(v, alvo, 14.0);
+        let n = self.ir(v, alvo, 20.0);
         self.valores.insert((id, qual), n);
         n
     }
@@ -168,67 +181,50 @@ impl Tela {
         (h, a)
     }
 
-    fn anel(&self, p: &Pintor, id: Id, r: Ret, raio: f32) {
+    fn anel(&self, p: &Pintor, id: Id, r: Ret, c: Cor) {
         if self.foco == Some(id) {
-            p.borda(r.crescer(4.0), raio + 3.0, 2.0, Cor(BRANCO, 0.85));
+            p.borda(r.crescer(5.0), 2.0, c);
         }
     }
 
-    fn botao(&mut self, p: &Pintor, id: Id, r: Ret, texto: &str, forte: bool, ativo: bool) {
+    /// Bloco que afunda ao ser apertado.
+    fn botao(&mut self, p: &Pintor, id: Id, r: Ret, texto: &str, ativo: bool) {
         let (h, a) = self.toque(id, r, ativo);
-        let (cx, cy) = (r.0 + r.2 / 2.0, r.1 + r.3 / 2.0);
-        p.escala(cx, cy, 1.0 - 0.025 * a);
-        let raio = 12.0;
-        if forte && ativo {
-            p.brilho(cx, cy + 10.0, r.2 * (0.5 + 0.08 * h), Cor(ROXO.0, 0.16 + 0.16 * h));
-            let (e, d) = (ROXO.misturar(Cor(0xA78BFA, 1.0), h * 0.6), ROSA.misturar(Cor(0xF472B6, 1.0), h * 0.6));
-            p.degrade(r, raio, (r.0, r.1), (r.0 + r.2, r.1 + r.3), &[(0.0, e), (1.0, d)]);
+        let fundo = 5.0;
+        let (cima, baixo, letra) = if ativo {
+            (TIJOLO.misturar(Cor(0xCB4A38, 1.0), h), TIJOLO_ESCURO, LA)
         } else {
-            p.caixa(r, raio, Cor(BRANCO, if ativo { 0.07 + 0.07 * h } else { 0.04 }));
-            p.borda(r, raio, 1.0, Cor(BRANCO, if ativo { 0.12 + 0.12 * h } else { 0.05 }));
-        }
-        let cor = if ativo { TEXTO } else { Cor(APAGADO.0, 0.55) };
-        p.texto(texto, r, if forte { 16.0 } else { 14.0 }, 600, Lado::Centro, cor);
-        self.anel(p, id, r, raio);
-        p.escala(0.0, 0.0, 1.0);
+            (LA_ESCURA, LA_ESCURA, MARROM)
+        };
+        p.caixa(r, baixo);
+        let topo = Ret(r.0, r.1 + if ativo { a * (fundo - 1.0) } else { 0.0 }, r.2, r.3 - fundo);
+        p.caixa(topo, cima);
+        p.texto(texto, topo, 18.0, 600, Lado::Centro, letra);
+        self.anel(p, id, r, NOITE);
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn link(&mut self, p: &Pintor, id: Id, direita: f32, y: f32, texto: &str, cor: Cor, ativo: bool) -> f32 {
-        let l = p.medir(texto, 12.5, 600, None).0 + 2.0;
-        let r = Ret(direita - l, y, l, 22.0);
+    /// Botão só de contorno, que se preenche com o mouse em cima.
+    fn vazado(&mut self, p: &Pintor, id: Id, r: Ret, texto: &str, cor: Cor, papel: Cor, ativo: bool) {
+        let (h, _) = self.toque(id, r, ativo);
+        let cor = if ativo { cor } else { papel.misturar(cor, 0.35) };
+        p.borda(r, 2.0, cor);
+        p.caixa(Ret(r.0, r.1 + r.3 * (1.0 - h), r.2, r.3 * h), cor);
+        p.texto(texto, r, 14.0, 600, Lado::Centro, cor.misturar(papel, h));
+        self.anel(p, id, r, cor);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    /// Texto clicável com sublinhado. `x` é a ponta do lado escolhido. Devolve a largura.
+    fn link(&mut self, p: &Pintor, id: Id, x: f32, y: f32, lado: Lado, texto: &str, ativo: bool) -> f32 {
+        let l = p.medir(texto, 14.0, 600, None).0 + 2.0;
+        let r = Ret(if lado == Lado::Direita { x - l } else { x }, y, l, 20.0);
         let (h, _) = self.toque(id, r.crescer(3.0), ativo);
-        let cor = if ativo { cor.misturar(Cor(BRANCO, 1.0), h * 0.7) } else { Cor(APAGADO.0, 0.5) };
-        p.texto(texto, r, 12.5, 600, Lado::Direita, cor);
-        p.caixa(Ret(r.0, r.1 + 20.0, r.2 * h, 1.0), 0.0, cor);
-        self.anel(p, id, r, 4.0);
-        direita - l
-    }
-
-    fn fundo(&self, p: &Pintor) {
-        let t = self.relogio;
-        p.degrade(Ret(0.0, 0.0, LARGURA, ALTURA), 0.0, (0.0, 0.0), (LARGURA, ALTURA), &[
-            (0.0, Cor(0x1A1230, 1.0)),
-            (0.55, Cor(FUNDO, 1.0)),
-            (1.0, Cor(0x170D1F, 1.0)),
-        ]);
-        p.brilho(110.0 + (t * 0.21).sin() * 60.0, 40.0 + (t * 0.17).cos() * 30.0, 300.0, Cor(ROXO.0, 0.20));
-        p.brilho(640.0 + (t * 0.16).cos() * 70.0, 430.0 + (t * 0.23).sin() * 30.0, 320.0, Cor(ROSA.0, 0.13));
-        // Blocos subindo devagar.
-        for i in 0..22 {
-            let (a, b, c) = (sorte(i, 5.0), sorte(i, 6.0), sorte(i, 7.0));
-            let lado = 4.0 + a * 9.0;
-            let y = ALTURA + 20.0 - (b * ALTURA + t * (5.0 + a * 10.0)) % (ALTURA + 40.0);
-            let x = c * LARGURA + (t * 0.4 + i as f32).sin() * 8.0;
-            p.caixa(Ret(x, y, lado, lado), 2.0, Cor(if i % 3 == 0 { ROSA.0 } else { 0xA78BFA }, 0.05 + 0.07 * b));
-        }
-    }
-
-    /// Aparecer em sequência ao abrir: devolve o deslocamento vertical do bloco.
-    fn surgir(&self, p: &Pintor, ordem: f32) -> f32 {
-        let v = suave(self.entrada * 1.9 - ordem * 0.18);
-        p.opacidade.set(v);
-        (1.0 - v) * 22.0
+        let cor = if ativo { NOITE.misturar(TIJOLO, h) } else { LA.misturar(MARROM, 0.5) };
+        p.texto(texto, r, 14.0, 600, lado, cor);
+        p.caixa(Ret(r.0, r.1 + 19.0, r.2, 1.0 + h), cor);
+        self.anel(p, id, r, NOITE);
+        l
     }
 
     /// Pinta tudo. Devolve se é preciso continuar animando sem parar.
@@ -236,141 +232,162 @@ impl Tela {
         self.dt = dt.min(0.1);
         self.movendo = false;
         self.areas.clear();
-        if self.animar {
-            self.relogio += self.dt;
-            if self.entrada < 1.0 {
-                self.entrada = (self.entrada + self.dt * 1.3).min(1.0);
-                self.movendo = true;
-            }
-        }
-        self.fundo(p);
-        self.cabecalho(p, e);
-        self.cartoes(p, e);
+        self.relogio += if self.animar { self.dt } else { 100.0 };
+        self.festa = if self.animar { (self.festa - self.dt).max(0.0) } else { 0.0 };
+        self.movendo |= self.festa > 0.0 || (self.animar && self.relogio < 1.6);
+
+        p.caixa(Ret(0.0, 0.0, LARGURA, ALTURA), LA);
+        self.arte(p);
+        self.titulo(p);
+        self.versao(p, e);
+        self.launchers(p, e);
         self.andamento(p, e);
         self.botoes(p, e);
-        p.opacidade.set(1.0);
-        self.confete(p);
-        self.pintar_modal(p);
+        self.fala(p);
         self.movendo || e.trabalhando
     }
 
-    fn cabecalho(&mut self, p: &Pintor, e: &Estado) {
-        let y = self.surgir(p, 0.0);
-        let salto = (self.relogio * 1.6).sin() * 2.0;
-        p.brilho(64.0, 58.0 + y, 62.0, Cor(ROSA.0, 0.22));
-        p.logo(Ret(32.0, 26.0 + y + salto, 64.0, 64.0), 16.0);
-        p.borda(Ret(32.0, 26.0 + y + salto, 64.0, 64.0), 16.0, 1.0, Cor(BRANCO, 0.18));
-        p.texto("Modpack Madness", Ret(114.0, 26.0 + y, 330.0, 38.0), 27.0, 700, Lado::Esquerda, TEXTO);
-        p.texto("Minecraft 1.21.1 com NeoForge", Ret(114.0, 62.0 + y, 330.0, 22.0), 13.5, 400, Lado::Esquerda, APAGADO);
-
-        let (texto, cor) = match (&e.arquivo, &e.consulta, &e.atual().versao) {
-            (Some(a), ..) => (a.file_name().unwrap_or_default().to_string_lossy().into_owned(), AMARELO),
-            (_, None, _) => ("Procurando atualização".into(), APAGADO),
-            (_, Some(Err(_)), _) => ("Sem conexão".into(), VERMELHO),
-            (_, Some(Ok(_)), v) => match (e.publicado(), v) {
-                (None, _) => ("Em breve".into(), AMARELO),
-                (Some(n), Some(v)) if *v == n.tag => (format!("{v} em dia"), VERDE),
-                (Some(n), _) => (format!("{} disponível", n.tag), ROSA),
-            },
-        };
-        let l = (p.medir(&texto, 13.0, 600, None).0 + 40.0).min(230.0);
-        let r = Ret(688.0 - l, 42.0 + y, l, 30.0);
-        p.caixa(r, 15.0, Cor(cor.0, 0.13));
-        p.borda(r, 15.0, 1.0, Cor(cor.0, 0.35));
-        let pulso = if e.consulta.is_none() { 0.5 + 0.5 * (self.relogio * 6.0).sin() } else { 1.0 };
-        p.circulo(r.0 + 16.0, r.1 + 15.0, 4.0, Cor(cor.0, pulso));
-        p.texto(&texto, Ret(r.0 + 27.0, r.1, r.2 - 38.0, r.3), 13.0, 600, Lado::Esquerda, TEXTO);
+    fn arte(&self, p: &Pintor) {
+        let de = Ret(COLUNAS.0 as f32, 0.0, (COLUNAS.1 - COLUNAS.0) as f32, 64.0);
+        p.lhama(de, Ret(0.0, 0.0, ARTE, ALTURA));
+        // Um reflexo cruza os óculos ao abrir e quando algo termina.
+        let passo = if self.festa > 0.0 { 1.6 - self.festa } else { self.relogio - 0.5 } * 40.0;
+        let passo = passo as i32;
+        for (x, y) in &self.lentes {
+            let d = passo - (*x as i32 - COLUNAS.0 as i32) - (26 - *y as i32);
+            if (0..3).contains(&d) {
+                let r = Ret((x - COLUNAS.0) as f32 * PX, *y as f32 * PX, PX, PX);
+                p.caixa(r, Cor(0xC9DEE2, if d == 1 { 1.0 } else { 0.55 }));
+            }
+        }
     }
 
-    fn cartoes(&mut self, p: &Pintor, e: &Estado) {
-        for (i, l) in [Launcher::Prism, Launcher::Sk].into_iter().enumerate() {
-            let y = self.surgir(p, 1.0 + i as f32 * 0.6);
-            let (id, s) = (Id::Cartao(i), &e.situacao[i]);
-            let r = Ret(32.0 + i as f32 * 336.0, 116.0 + y, 320.0, 82.0);
-            let (h, a) = self.toque(id, r, !e.trabalhando);
-            let sel = self.valor(id, 2, f32::from(u8::from(e.launcher == l)));
-            p.escala(r.0 + r.2 / 2.0, r.1 + r.3 / 2.0, 1.0 + 0.012 * h - 0.02 * a);
-            p.caixa(r, 16.0, Cor(BRANCO, 0.045 + 0.03 * h));
-            p.degrade(r, 16.0, (r.0, r.1), (r.0 + r.2, r.1 + r.3), &[
-                (0.0, Cor(ROXO.0, 0.22 * sel)),
-                (1.0, Cor(ROSA.0, 0.10 * sel)),
-            ]);
-            p.borda(r, 16.0, 1.0 + 0.6 * sel, Cor(BRANCO, 0.09 + 0.08 * h).misturar(Cor(0xA78BFA, 1.0), sel));
-            let (ix, iy) = (r.0 + 18.0, r.1 + 19.0);
-            if l == Launcher::Prism { prisma(p, ix, iy) } else { bloco(p, ix, iy) }
-            p.texto(l.nome(), Ret(r.0 + 76.0, r.1 + 17.0, 196.0, 24.0), 16.0, 600, Lado::Esquerda, TEXTO);
-            let (estado, cor) = match (&s.exe, &s.versao) {
-                (None, _) => ("Não está neste PC".to_string(), AMARELO),
-                (_, None) => ("Pronto para receber o modpack".into(), VERDE),
-                (_, Some(v)) if v.is_empty() => ("Instalação incompleta".into(), AMARELO),
-                (_, Some(v)) => (format!("Modpack {v} instalado"), VERDE),
-            };
-            p.circulo(r.0 + 80.0, r.1 + 52.0, 3.5, cor);
-            p.texto(&estado, Ret(r.0 + 90.0, r.1 + 41.0, 214.0, 22.0), 12.5, 400, Lado::Esquerda, APAGADO);
-            // Marca de escolhido.
-            let (cx, cy) = (r.0 + r.2 - 26.0, r.1 + 29.0);
-            p.circulo(cx, cy, 10.0, Cor(BRANCO, 0.08));
-            p.circulo(cx, cy, 10.0 * sel, ROXO);
-            let c = Cor(BRANCO, sel);
-            p.linhas(&[(cx - 4.5, cy + 0.2), (cx - 1.2, cy + 3.6), (cx + 4.8, cy - 3.4)], 2.0, c);
-            self.anel(p, id, r, 16.0);
-            p.escala(0.0, 0.0, 1.0);
+    /// As letras caem uma a uma quando a janela abre.
+    fn titulo(&self, p: &Pintor) {
+        let t = 5.0;
+        for (linha, palavra) in ["MODPACK", "MADNESS"].into_iter().enumerate() {
+            for (i, c) in palavra.chars().enumerate() {
+                let v = mola((self.relogio - 0.05 * (i + linha * 3) as f32) / 0.45);
+                let (x, y) = (E + i as f32 * 6.0 * t, 26.0 + linha as f32 * 43.0 - (1.0 - v) * 90.0);
+                for (ly, bits) in letra(c).into_iter().enumerate() {
+                    // Pixels vizinhos viram uma faixa só, para não aparecer emenda.
+                    let mut lx = 0;
+                    while lx < 5 {
+                        let n = (lx..5).take_while(|b| bits >> (4 - b) & 1 == 1).count();
+                        if n > 0 {
+                            p.caixa(Ret(x + lx as f32 * t, y + ly as f32 * t, n as f32 * t, t + 0.3), NOITE);
+                        }
+                        lx += n.max(1);
+                    }
+                }
+            }
         }
-        let y = self.surgir(p, 2.0);
-        let fim = self.link(p, Id::Pasta, 688.0, 210.0 + y, "Mudar pasta", Cor(0xC4B5FD, 1.0), !e.trabalhando);
-        let pasta = format!("Pasta: {}", e.dados().display());
-        p.texto(&pasta, Ret(34.0, 210.0 + y, fim - 54.0, 22.0), 12.5, 400, Lado::Esquerda, Cor(APAGADO.0, 0.8));
+    }
+
+    fn versao(&self, p: &Pintor, e: &Estado) {
+        let (cima, baixo) = match (&e.arquivo, &e.consulta, &e.atual().versao) {
+            (Some(a), ..) => {
+                (a.file_name().unwrap_or_default().to_string_lossy().into_owned(), "arquivo de teste")
+            }
+            (_, None, _) => ("…".into(), "procurando versão"),
+            (_, Some(Err(_)), _) => ("?".into(), "sem conexão"),
+            (_, Some(Ok(_)), v) => match (e.publicado(), v) {
+                (None, _) => ("em breve".into(), "modpack novo"),
+                (Some(n), Some(v)) if *v == n.tag => (v.clone(), "em dia"),
+                (Some(n), _) => (n.tag.clone(), "disponível"),
+            },
+        };
+        p.texto(&cima, Ret(E + 222.0, 68.0, L - 222.0, 22.0), 18.0, 600, Lado::Direita, NOITE);
+        p.texto(baixo, Ret(E + 222.0, 88.0, L - 222.0, 18.0), 14.0, 400, Lado::Direita, MARROM);
+    }
+
+    fn launchers(&mut self, p: &Pintor, e: &Estado) {
+        let (y0, a) = (124.0, 44.0);
+        // Uma faixa só, que desliza até o escolhido.
+        let onde = self.valor(Id::Cartao(0), 2, e.launcher as usize as f32);
+        let faixa = y0 + onde * a;
+        for i in 0..2 {
+            let r = Ret(E, y0 + i as f32 * a, L, a);
+            let (h, _) = self.toque(Id::Cartao(i), r, !e.trabalhando);
+            p.caixa(r, LA.misturar(LA_ESCURA, 0.25 + 0.5 * h));
+        }
+        p.caixa(Ret(E, faixa, L, a), NOITE);
+        p.borda(Ret(E, y0, L, a * 2.0), 2.0, NOITE);
+        for (i, l) in [Launcher::Prism, Launcher::Sk].into_iter().enumerate() {
+            let r = Ret(E, y0 + i as f32 * a, L, a);
+            let s = &e.situacao[i];
+            let sel = 1.0 - (onde - i as f32).abs().min(1.0);
+            let h = self.valores.get(&(Id::Cartao(i), 0)).copied().unwrap_or(0.0);
+            let texto = NOITE.misturar(LA, sel);
+            // Quadradinho de escolha, que enche.
+            let q = Ret(r.0 + 16.0, r.1 + 16.0, 12.0, 12.0);
+            p.borda(q, 2.0, texto);
+            p.caixa(q.crescer(-6.0 + 6.0 * sel), LA);
+            p.texto(l.nome(), Ret(r.0 + 42.0 + 3.0 * h, r.1, 150.0, a), 18.0, 600, Lado::Esquerda, texto);
+            let estado = match (&s.exe, &s.versao) {
+                (None, _) => "não está neste PC".to_string(),
+                (_, None) => "sem o modpack".into(),
+                (_, Some(v)) if v.is_empty() => "instalação incompleta".into(),
+                (_, Some(v)) => format!("modpack {v}"),
+            };
+            let cor = MARROM.misturar(LA_ESCURA, sel);
+            p.texto(&estado, Ret(r.0 + 196.0, r.1, L - 212.0, a), 14.0, 400, Lado::Direita, cor);
+            self.anel(p, Id::Cartao(i), r, TIJOLO);
+        }
+        let l = self.link(p, Id::Pasta, D, 220.0, Lado::Direita, "Mudar pasta", !e.trabalhando);
+        let pasta = e.dados().display().to_string();
+        p.texto(&pasta, Ret(E, 220.0, L - l - 16.0, 20.0), 14.0, 400, Lado::Esquerda, MARROM);
     }
 
     fn andamento(&mut self, p: &Pintor, e: &Estado) {
-        let y = self.surgir(p, 2.6);
-        let r = Ret(32.0, 246.0 + y, 656.0, 86.0);
-        p.caixa(r, 16.0, Cor(0x000000, 0.22));
-        p.borda(r, 16.0, 1.0, Cor(BRANCO, 0.06));
-        let fracao = if e.trabalhando { e.fracao() } else { Some(f32::from(u8::from(e.acao() == Acao::Jogar))) };
         let (titulo, sub) = if e.trabalhando {
             (e.etapa().to_string(), e.detalhe())
         } else {
             let (a, b) = frases(e);
             (a.into(), b)
         };
-        p.texto(&titulo, Ret(50.0, r.1 + 12.0, 540.0, 24.0), 15.5, 600, Lado::Esquerda, TEXTO);
-        let trilho = Ret(50.0, r.1 + 66.0, 620.0, 6.0);
-        p.texto(&sub, Ret(50.0, r.1 + 36.0, 620.0, 22.0), 12.5, 400, Lado::Esquerda, APAGADO);
-        p.caixa(trilho, 3.0, Cor(BRANCO, 0.08));
-        let cores = |x0: f32, x1: f32| ([(0.0, ROXO), (1.0, ROSA)], (x0, trilho.1), (x1, trilho.1));
-        match fracao {
-            Some(f) => {
-                // Ao trocar de etapa a barra volta na hora, sem andar para trás.
-                self.barra = if f < self.barra - 0.3 { f } else { self.ir(self.barra, f, 8.0) };
-                let l = trilho.2 * self.barra;
-                if l > 1.0 {
-                    let (c, a, b) = cores(trilho.0, trilho.0 + trilho.2);
-                    p.degrade(Ret(trilho.0, trilho.1, l.max(6.0), 6.0), 3.0, a, b, &c);
-                }
-                if e.trabalhando {
-                    p.brilho(trilho.0 + l, trilho.1 + 3.0, 16.0, Cor(ROSA.0, 0.7));
-                    if self.animar {
-                        let passo = (self.relogio * 0.6).fract() * l;
-                        p.brilho(trilho.0 + passo, trilho.1 + 3.0, 10.0, Cor(BRANCO, 0.35));
-                    }
-                    let pc = format!("{}%", (self.barra * 100.0) as u32);
-                    p.texto(&pc, Ret(590.0, r.1 + 12.0, 80.0, 24.0), 15.5, 700, Lado::Direita, TEXTO);
-                }
-            }
-            None => {
-                self.barra = 0.0;
-                let t = if self.animar { (self.relogio * 0.7).fract() } else { 0.5 };
-                let (a, b) = (suave(t * 1.4) * 1.0, suave((t - 0.25) * 1.34));
-                let (x0, x1) = (trilho.0 + trilho.2 * b, trilho.0 + trilho.2 * a.min(1.0));
-                let (c, i, f) = cores(x0, x1);
-                p.degrade(Ret(x0, trilho.1, (x1 - x0).max(0.0), 6.0), 3.0, i, f, &c);
+        let fracao = if e.trabalhando { e.fracao() } else { Some(f32::from(u8::from(e.acao() == Acao::Jogar))) };
+        p.texto(&titulo, Ret(E, 256.0, L - 60.0, 24.0), 18.0, 600, Lado::Esquerda, NOITE);
+        p.texto(&sub, Ret(E, 279.0, L, 20.0), 14.0, 400, Lado::Esquerda, MARROM);
+        if let (true, Some(_)) = (e.trabalhando, fracao) {
+            let pc = format!("{}%", (self.barra * 100.0) as u32);
+            p.texto(&pc, Ret(D - 60.0, 256.0, 60.0, 24.0), 18.0, 600, Lado::Direita, NOITE);
+        }
+        self.barra = match fracao {
+            // Ao trocar de etapa o colar esvazia na hora, sem andar para trás.
+            Some(f) if f < self.barra - 0.3 => f,
+            Some(f) => self.ir(self.barra, f, 9.0),
+            None => 0.0,
+        };
+        // O colar: um fio com contas quadradas, que vão ganhando cor.
+        let (y, passo) = (317.0, (L - 14.0) / (QUANTAS - 1) as f32);
+        p.caixa(Ret(E, y - 1.0, L, 2.0), NOITE);
+        for i in 0..QUANTAS {
+            let x = E + 7.0 + i as f32 * passo;
+            let cheia = (self.barra * QUANTAS as f32 - i as f32).clamp(0.0, 1.0);
+            let onda = |centro: f32, largura: f32| (1.0 - ((i as f32 - centro) / largura).abs()).max(0.0);
+            let salto = if fracao.is_none() {
+                // Sem saber quanto falta, um balanço corre pelo fio.
+                onda((self.relogio * 20.0) % (QUANTAS as f32 + 8.0) - 4.0, 4.0) * 7.0
+            } else if self.festa > 0.0 {
+                onda((1.6 - self.festa) * 22.0 - 3.0, 4.0) * 9.0
+            } else if cheia > 0.0 && cheia < 1.0 && e.trabalhando && self.animar {
+                ((self.relogio * 9.0).sin() * 2.0).abs()
+            } else {
+                0.0
+            };
+            let c = Ret(x - 7.0, y - 7.0 - salto, 14.0, 14.0);
+            p.caixa(c, NOITE);
+            p.caixa(c.crescer(-2.0), LA_ESCURA);
+            let cor = TIJOLO;
+            p.caixa(c.crescer(-7.0 + 5.0 * cheia), cor);
+            if cheia >= 1.0 {
+                p.caixa(Ret(c.0 + 3.0, c.1 + 3.0, 3.0, 3.0), LA);
             }
         }
     }
 
     fn botoes(&mut self, p: &Pintor, e: &Estado) {
-        let y = self.surgir(p, 3.2);
         let acao = e.acao();
         let nome = match (acao, e.launcher) {
             (Acao::Instalar, _) => "Instalar modpack",
@@ -380,40 +397,25 @@ impl Tela {
             (Acao::InstalarLauncher, Launcher::Sk) => "Instalar o SKLauncher",
             (Acao::Consultar, _) => "Verificar de novo",
         };
-        let nome = if e.trabalhando { "Trabalhando…" } else { nome };
+        let nome = if e.trabalhando { "Aguarde" } else { nome };
         let pode = !e.trabalhando && (e.consulta.is_some() || acao != Acao::Consultar);
-        self.botao(p, Id::Principal, Ret(32.0, 350.0 + y, 456.0, 52.0), nome, true, pode);
-        let r = Ret(504.0, 350.0 + y, 184.0, 52.0);
-        if e.trabalhando {
+        self.botao(p, Id::Principal, Ret(E, 346.0, L - 132.0, 52.0), nome, pode);
+        let (texto, pode) = if e.trabalhando {
             let pediu = e.prog.cancelar.load(std::sync::atomic::Ordering::Relaxed);
-            self.botao(p, Id::Secundario, r, if pediu { "Cancelando…" } else { "Cancelar" }, false, !pediu);
+            (if pediu { "Cancelando" } else { "Cancelar" }, !pediu)
         } else {
-            let pode = e.tem_pacote() && e.atual().versao.is_some();
-            self.botao(p, Id::Secundario, r, "Reparar", false, pode);
-        }
+            ("Reparar", e.tem_pacote() && e.atual().versao.is_some())
+        };
+        self.vazado(p, Id::Secundario, Ret(D - 120.0, 346.0, 120.0, 52.0), texto, NOITE, LA, pode);
         if e.app_velho && !e.trabalhando {
-            let t = "Há uma versão nova deste app. Atualizar";
-            let l = p.medir(t, 12.5, 600, None).0 + 2.0;
-            self.link(p, Id::App, 34.0 + l, 416.0 + y, t, AMARELO, true);
+            self.link(p, Id::App, E, 412.0, Lado::Esquerda, "Atualizar este app", true);
         }
-        self.link(p, Id::Registro, 688.0, 416.0 + y, "Ver registro", Cor(APAGADO.0, 0.8), true);
+        self.link(p, Id::Registro, D, 412.0, Lado::Direita, "Ver registro", true);
     }
 
-    fn confete(&mut self, p: &Pintor) {
-        let dt = self.dt;
-        for f in &mut self.festa {
-            f.vida -= dt;
-            f.vy += 620.0 * dt;
-            f.x += f.vx * dt;
-            f.y += f.vy * dt;
-            p.caixa(Ret(f.x, f.y, f.lado, f.lado), 1.5, Cor(f.cor.0, f.vida.clamp(0.0, 1.0)));
-        }
-        self.festa.retain(|f| f.vida > 0.0);
-        self.movendo |= !self.festa.is_empty();
-    }
-
-    fn pintar_modal(&mut self, p: &Pintor) {
-        self.modal_v = self.ir(self.modal_v, f32::from(u8::from(self.modal_aberto)), 16.0);
+    /// Os avisos são balões que saem da boca da lhama.
+    fn fala(&mut self, p: &Pintor) {
+        self.modal_v = self.ir(self.modal_v, f32::from(u8::from(self.modal_aberto)), 18.0);
         if self.modal_v <= 0.0 {
             self.modal = None;
             return;
@@ -422,25 +424,40 @@ impl Tela {
         if self.modal_aberto {
             self.areas.clear();
         }
-        let v = self.modal_v;
+        let v = suave(self.modal_v);
+        let (x, l) = (ARTE - 28.0, LARGURA - ARTE + 12.0);
+        let dentro = l - 52.0;
+        let corpo = p.medir(&m.corpo, 14.0, 400, Some(dentro)).1.min(190.0);
+        let a = 62.0 + corpo + 18.0 + 52.0 + (m.botoes.len() - 1) as f32 * 46.0 + 20.0;
+        // A boca fica perto da linha 36 do desenho.
+        let boca = (14.0 * PX, 36.0 * PX);
+        let y = (boca.1 - a / 2.0).clamp(14.0, (ALTURA - a - 14.0).max(14.0));
+        p.caixa(Ret(ARTE, 0.0, LARGURA - ARTE, ALTURA), Cor(LA.0, 0.82 * v));
+        p.escala(boca.0, boca.1, 0.25 + 0.75 * v);
         p.opacidade.set(v);
-        p.caixa(Ret(0.0, 0.0, LARGURA, ALTURA), 0.0, Cor(0x07050C, 0.72));
-        let l = 440.0;
-        let corpo = p.medir(&m.corpo, 13.5, 400, Some(l - 56.0)).1.min(170.0);
-        let a = 70.0 + corpo + 20.0 + m.botoes.len() as f32 * 50.0 + 14.0;
-        let desce = (1.0 - v) * 18.0;
-        let r = Ret((LARGURA - l) / 2.0, (ALTURA - a) / 2.0 + desce, l, a);
-        p.brilho(LARGURA / 2.0, r.1, 260.0, Cor(ROXO.0, 0.25));
-        p.caixa(r, 20.0, Cor(0x1C1629, 1.0));
-        p.borda(r, 20.0, 1.0, Cor(BRANCO, 0.14));
-        p.texto(&m.titulo, Ret(r.0 + 28.0, r.1 + 22.0, l - 56.0, 30.0), 19.0, 700, Lado::Esquerda, TEXTO);
-        p.paragrafo(&m.corpo, Ret(r.0 + 28.0, r.1 + 60.0, l - 56.0, corpo + 2.0), 13.5, APAGADO);
-        let mut y = r.1 + 60.0 + corpo + 20.0;
+        let r = Ret(x, y, l, a);
+        p.caixa(Ret(r.0 + 7.0, r.1 + 7.0, r.2, r.3), LA_ESCURA.misturar(MARROM, 0.5));
+        p.caixa(r, NOITE);
+        // Rabicho em degraus, no tamanho dos pixels do desenho.
+        for i in 0..6 {
+            let n = i as f32;
+            p.caixa(Ret(x - (n + 1.0) * PX, boca.1 - 21.0 + n * PX, PX + 0.3, 42.0 - n * PX), NOITE);
+        }
+        let xx = x + 26.0;
+        p.texto(&m.titulo, Ret(xx, y + 18.0, dentro, 32.0), 18.0, 600, Lado::Esquerda, LA);
+        p.paragrafo(&m.corpo, Ret(xx, y + 56.0, dentro, corpo + 2.0), 14.0, LA_ESCURA);
+        let mut by = y + 62.0 + corpo + 14.0;
         for (i, (texto, _)) in m.botoes.iter().enumerate() {
-            self.botao(p, Id::Botao(i), Ret(r.0 + 28.0, y, l - 56.0, 42.0), texto, i == 0, self.modal_aberto);
-            y += 50.0;
+            if i == 0 {
+                self.botao(p, Id::Botao(i), Ret(xx, by, dentro, 46.0), texto, self.modal_aberto);
+                by += 54.0;
+            } else {
+                self.vazado(p, Id::Botao(i), Ret(xx, by, dentro, 38.0), texto, LA, NOITE, self.modal_aberto);
+                by += 46.0;
+            }
         }
         p.opacidade.set(1.0);
+        p.escala(0.0, 0.0, 1.0);
         self.modal = Some(m);
     }
 }
@@ -448,35 +465,16 @@ impl Tela {
 fn frases(e: &Estado) -> (&'static str, String) {
     let nome = e.launcher.nome();
     match (e.acao(), &e.consulta) {
-        (Acao::Jogar, Some(Err(_))) => ("Dá para jogar", "Sem conexão para procurar atualização agora.".into()),
-        (Acao::Jogar, None) => ("Dá para jogar", "Procurando atualização…".into()),
-        (Acao::Jogar, _) => ("Tudo pronto", format!("O botão abre o {nome} já no modpack.")),
-        (Acao::Atualizar, _) => ("Tem atualização", "Só baixa o que mudou. Mundos, teclas e vídeo ficam como estão.".into()),
+        (Acao::Jogar, Some(Err(_))) => ("Modpack instalado", "Sem internet para procurar atualização, mas dá para jogar.".into()),
+        (Acao::Jogar, None) => ("Modpack instalado", "Procurando atualização…".into()),
+        (Acao::Jogar, _) => ("Modpack em dia", format!("Jogar abre o {nome} no modpack.")),
+        (Acao::Atualizar, _) => ("Atualização disponível", "Mundos, teclas e vídeo ficam como estão.".into()),
         (Acao::Instalar, _) if e.atual().exe.is_none() => {
-            ("Vamos instalar tudo", format!("O {nome} não está neste PC. O app pode instalar junto."))
+            ("Modpack não instalado", format!("O {nome} também falta. O app pode baixá-lo."))
         }
-        (Acao::Instalar, _) => ("Pronto para instalar", "Java, NeoForge e mods são preparados sozinhos.".into()),
-        (_, None) => ("Um instante", "Procurando a versão mais nova do modpack…".into()),
-        (_, Some(Err(erro))) => ("Não consegui consultar", erro.clone()),
-        (_, Some(Ok(_))) => ("O modpack novo ainda não saiu", "Assim que for publicado, ele aparece aqui.".into()),
+        (Acao::Instalar, _) => ("Modpack não instalado", "O app prepara o Java, o NeoForge e os mods.".into()),
+        (_, None) => ("Procurando o modpack", "Consultando a versão publicada…".into()),
+        (_, Some(Err(erro))) => ("Não deu para consultar a versão", erro.clone()),
+        (_, Some(Ok(_))) => ("Modpack ainda não publicado", "Quando sair, a instalação aparece aqui.".into()),
     }
-}
-
-/// Ícone do Prism: um prisma com três faces.
-fn prisma(p: &Pintor, x: f32, y: f32) {
-    p.caixa(Ret(x, y, 44.0, 44.0), 12.0, Cor(0x0B1120, 0.85));
-    let (t, e, d, c) = ((x + 22.0, y + 8.0), (x + 7.0, y + 35.0), (x + 37.0, y + 35.0), (x + 22.0, y + 26.0));
-    p.poligono(&[t, e, c], Cor(0x34D399, 1.0));
-    p.poligono(&[t, d, c], Cor(0x38BDF8, 1.0));
-    p.poligono(&[e, d, c], Cor(0xFBBF24, 1.0));
-}
-
-/// Ícone do SKLauncher: um bloco em perspectiva.
-fn bloco(p: &Pintor, x: f32, y: f32) {
-    p.caixa(Ret(x, y, 44.0, 44.0), 12.0, Cor(0x0B1120, 0.85));
-    let (cx, cy) = (x + 22.0, y + 22.0);
-    let (e, d) = (cx - 14.0, cx + 14.0);
-    p.poligono(&[(cx, cy - 15.0), (d, cy - 7.5), (cx, cy), (e, cy - 7.5)], Cor(0x4ADE80, 1.0));
-    p.poligono(&[(e, cy - 7.5), (cx, cy), (cx, cy + 15.0), (e, cy + 7.5)], Cor(0x92603A, 1.0));
-    p.poligono(&[(d, cy - 7.5), (cx, cy), (cx, cy + 15.0), (d, cy + 7.5)], Cor(0x6B4226, 1.0));
 }
