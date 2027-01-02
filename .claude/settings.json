@@ -1,0 +1,13 @@
+{
+  "attribution": {
+    "commit": "",
+    "pr": "",
+    "sessionUrl": false
+  },
+  "env": {
+    "GIT_AUTHOR_NAME": "Hiago Bernardo",
+    "GIT_AUTHOR_EMAIL": "105991097+hi-bernardo@users.noreply.github.com",
+    "GIT_COMMITTER_NAME": "Hiago Bernardo",
+    "GIT_COMMITTER_EMAIL": "105991097+hi-bernardo@users.noreply.github.com"
+  }
+}
