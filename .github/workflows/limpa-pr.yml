@@ -1,0 +1,51 @@
+name: Limpa texto do PR
+
+# Tira do texto do PR as linhas de assinatura e os links de sessão que a ferramenta acrescenta.
+# Usa pull_request_target para valer em qualquer ramo. Nunca baixe nem execute código do PR aqui.
+on:
+  pull_request_target:
+    types: [opened, edited, reopened]
+
+permissions:
+  pull-requests: write
+
+jobs:
+  limpa:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (contains(github.event.pull_request.body, 'claude.ai/code') ||
+      contains(github.event.pull_request.body, 'claude-projects-attribution') ||
+      contains(github.event.pull_request.body, 'claude.com/claude-code') ||
+      contains(github.event.pull_request.body, 'noreply@anthropic.com'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Remove a assinatura
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}
+        run: |
+          cat > limpa.py <<'PY'
+          import json, re, sys
+          linhas = [
+              r'<!--\s*claude-projects-attribution:.*-->',
+              r'_Requested by .*claude\.ai/code/.*_',
+              r'.{0,3}_?Generated (by|with) \[Claude Code\]\(https://claude\.(ai|com)/[^)]*\)_?',
+              r'https://claude\.ai/code/session_\w+',
+              r'Claude-Session:.*',
+              r'Co-Authored-By:.*noreply@anthropic\.com.*',
+          ]
+          padrao = re.compile(r'\s*(' + '|'.join(linhas) + r')\s*', re.I)
+          antes = (json.load(sys.stdin)['body'] or '').replace('\r\n', '\n').split('\n')
+          depois = [l for l in antes if not padrao.fullmatch(l)]
+          if len(depois) != len(antes):
+              texto = re.sub(r'(\n\s*---\s*)+$', '', '\n'.join(depois).strip()).strip()
+              json.dump({'body': texto + '\n'}, sys.stdout)
+          PY
+          gh api "$PR" | python3 limpa.py > novo.json
+          if [ -s novo.json ]; then
+            gh api -X PATCH "$PR" --input novo.json --silent
+            echo "Assinatura removida."
+          else
+            echo "Nada a remover."
+          fi
