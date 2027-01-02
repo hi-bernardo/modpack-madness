@@ -20,6 +20,8 @@ pub struct Manifesto {
     /// Vazia quando uma instalação parou no meio.
     pub versao: String,
     pub arquivos: BTreeMap<String, String>,
+    /// Memória que o app configurou, em MB. Se ainda for a mesma, o jogador não a mudou.
+    pub memoria: Option<u64>,
 }
 
 impl Manifesto {
@@ -32,11 +34,12 @@ impl Manifesto {
                 .filter(|(c, _)| caminho_seguro(c).is_ok())
                 .filter_map(|(c, h)| Some((c.clone(), h.as_str()?.to_string())))
                 .collect(),
+            memoria: v["memoria"].as_u64(),
         })
     }
 
     pub fn gravar(&self, jogo: &Path) -> Res<()> {
-        let v = json!({"versao": self.versao, "arquivos": self.arquivos});
+        let v = json!({"versao": self.versao, "arquivos": self.arquivos, "memoria": self.memoria});
         gravar_arquivo(&jogo.join(MANIFESTO), v.to_string().as_bytes())
     }
 }
@@ -139,7 +142,7 @@ pub fn aplicar(
 
     // 2. Marca como incompleto, para a próxima execução conferir tudo se esta parar.
     prog.etapa("Aplicando a atualização…", 0);
-    let mut meio = Manifesto { versao: String::new(), arquivos: antes.arquivos.clone() };
+    let mut meio = Manifesto { versao: String::new(), arquivos: antes.arquivos.clone(), memoria: antes.memoria };
     for (c, o) in &pacote.arquivos {
         meio.arquivos.entry(c.clone()).or_insert_with(|| o.sha512().into());
     }
@@ -177,6 +180,7 @@ pub fn aplicar(
     Manifesto {
         versao: versao.into(),
         arquivos: pacote.arquivos.iter().map(|(c, o)| (c.clone(), o.sha512().into())).collect(),
+        memoria: antes.memoria,
     }
     .gravar(jogo)?;
     let _ = fs::remove_dir_all(&tmp);
