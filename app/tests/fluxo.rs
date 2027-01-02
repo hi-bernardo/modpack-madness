@@ -76,21 +76,26 @@ fn zipar(arquivos: &[(&str, &[u8])]) -> Vec<u8> {
 
 /// Publica uma versão com os mods dados (nome, conteúdo) e arquivos internos.
 fn publicar(s: &Servidor, tag: &str, mods: &[(&str, &str)], dentro: &[(&str, &[u8])]) {
+    publicar_com(s, tag, mods, dentro, 4000);
+}
+
+fn publicar_com(s: &Servidor, tag: &str, mods: &[(&str, &str)], dentro: &[(&str, &[u8])], mb: u64) {
     let mut files: Vec<Value> = mods
         .iter()
         .map(|(n, c)| {
-            s.por(&format!("/{n}-{c}"), *c);
-            json!({"path": format!("mods/{n}"), "fileSize": c.len(),
+            let url = format!("/{}-{c}", n.replace(' ', "_"));
+            s.por(&url, *c);
+            json!({"path": if n.ends_with(".zip") { format!("shaderpacks/{n}") } else { format!("mods/{n}") }, "fileSize": c.len(),
                    "hashes": {"sha1": "", "sha512": sha512_bytes(c.as_bytes())},
-                   "downloads": [format!("{}/{n}-{c}", s.base)]})
+                   "downloads": [format!("{}{url}", s.base)]})
         })
         .collect();
     files.push(json!({"path": "mods/servidor.jar", "env": {"client": "unsupported", "server": "required"}}));
     let indice = json!({"formatVersion": 1, "game": "minecraft", "versionId": tag, "files": files,
         "dependencies": {"minecraft": "1.21.1", "neoforge": "21.1.269"}})
     .to_string();
-    let extra = br#"{"java_args": "-XX:+UseG1GC", "memoria_mb": {"ate_8gb": 4000}}"#;
-    let mut tudo: Vec<(&str, &[u8])> = vec![("modrinth.index.json", indice.as_bytes()), ("madness.json", extra)];
+    let extra = json!({"java_args": "-XX:+UseG1GC", "memoria_mb": {"ate_8gb": mb}}).to_string();
+    let mut tudo: Vec<(&str, &[u8])> = vec![("modrinth.index.json", indice.as_bytes()), ("madness.json", extra.as_bytes())];
     tudo.extend_from_slice(dentro);
     s.por("/pack", zipar(&tudo));
     let api = json!([{"tag_name": tag, "draft": false, "prerelease": false,
@@ -284,6 +289,51 @@ fn sklauncher_preserva_outros_perfis() {
     assert_eq!(nosso["javaArgs"], "-Xmx4000M -XX:+UseG1GC");
     assert_eq!(p["selectedProfile"], "ModpackMadness-NeoForge");
     assert_eq!(ler(&Path::new(nosso["gameDir"].as_str().unwrap()).join("mods/a.jar")), "a1");
+}
+
+#[test]
+fn memoria_acompanha_o_pacote_ate_o_jogador_mudar() {
+    for l in [Launcher::Prism, Launcher::Sk] {
+        let (s, pc) = (Servidor::novo(), Pc::novo(&format!("memoria-{l:?}")));
+        let v = pc.dados().join("versions/neoforge-21.1.269");
+        fs::create_dir_all(&v).unwrap();
+        fs::write(v.join("neoforge-21.1.269.json"), "{}").unwrap();
+        let (arq, chave) = match l {
+            Launcher::Prism => (pc.dados().join("instances/ModpackMadness-NeoForge/instance.cfg"), "MaxMemAlloc="),
+            Launcher::Sk => (pc.dados().join("launcher_profiles.json"), "\"memoryMax\": "),
+        };
+        let passo = |tag: &str, mb: u64, fica: u64| {
+            publicar_com(&s, tag, &[("a.jar", "a")], &[], mb);
+            pc.rodar(&s, l, false).unwrap();
+            let t = ler(&arq);
+            assert!(t.contains(&format!("{chave}{fica}")), "{tag} {l:?}: {t}");
+            t
+        };
+        let t = passo("v2.0", 4096, 4096);
+        // Instalado por um app que ainda não anotava a memória.
+        let m = l.jogo(&pc.dados()).join(".madness.json");
+        fs::write(&m, ler(&m).replace("\"memoria\":4096", "\"x\":0")).unwrap();
+        assert!(t.contains("4096") && ler(&m).contains("\"x\""));
+        passo("v2.1", 3500, 3500);
+        let t = passo("v2.2", 3000, 3000);
+        fs::write(&arq, t.replace(&format!("{chave}3000"), &format!("{chave}5000"))).unwrap();
+        passo("v2.3", 2500, 5000);
+        passo("v2.4", 2000, 5000);
+    }
+}
+
+#[test]
+fn shader_e_config_trocados_pelo_jogador() {
+    let (s, pc) = (Servidor::novo(), Pc::novo("shader"));
+    let jogo = Launcher::Prism.jogo(&pc.dados());
+    let iris = jogo.join("config/iris.properties");
+    publicar(&s, "v2.0", &[("s v1.zip", "s")], &[("overrides/config/iris.properties", b"shaderPack=s")]);
+    pc.rodar(&s, Launcher::Prism, false).unwrap();
+    fs::write(&iris, "shaderPack=outro").unwrap();
+    publicar(&s, "v2.1", &[("s v1.zip", "s")], &[("overrides/config/iris.properties", b"shaderPack=s")]);
+    pc.rodar(&s, Launcher::Prism, false).unwrap();
+    assert_eq!(ler(&iris), "shaderPack=outro");
+    assert_eq!(ler(&jogo.join("shaderpacks/s v1.zip")), "s");
 }
 
 #[test]
