@@ -96,7 +96,7 @@ impl App {
             registrar(&format!("desenho: {e}"));
         }
         // Sem nada mudando, o timer para e a janela não gasta nada.
-        self.ritmo(match (seguir && self.tela.animar, esperando) {
+        self.ritmo(match (seguir, esperando) {
             (true, _) => 15,
             (_, true) => 100,
             _ => 0,
@@ -104,14 +104,24 @@ impl App {
         aviso
     }
 
+    fn preparar_aviso(&self) {
+        if self.estado.tem_modpack() {
+            notificacao::preparar(self.estado.app_em_dia());
+        }
+    }
+
     fn reagir(&mut self, a: &Aviso) {
         let nome = self.estado.launcher.nome();
         match a {
+            Aviso::Consulta(..) => self.preparar_aviso(),
             Aviso::Pacote(Ok(v)) => {
                 self.tela.festejar();
-                if self.estado.tem_modpack() {
-                    notificacao::preparar();
+                if self.estado.acao() == Acao::Jogar {
+                    self.tela.cantar();
+                    sistema::tocar_cabra();
+                    sistema::piscar(self.janela);
                 }
+                self.preparar_aviso();
                 if v.is_empty() {
                     let m = "O modpack aparece aqui assim que for publicado.";
                     self.tela.avisar(&format!("{nome} instalado"), m, &[("Certo", Ato::Fechar)]);
@@ -272,7 +282,7 @@ fn clicar(id: Id) {
         Id::Avisar => {
             com(|a| {
                 a.estado.avisar = !a.estado.avisar;
-                notificacao::ligar(a.estado.avisar);
+                notificacao::ligar(a.estado.avisar, a.estado.app_em_dia());
             });
         }
         Id::Registro => {
@@ -531,9 +541,6 @@ unsafe fn criar(arquivo: Option<PathBuf>) -> windows::core::Result<()> {
     );
     let mut estado = Estado::carregar(arquivo);
     estado.consultar();
-    if estado.tem_modpack() {
-        notificacao::preparar();
-    }
     let app = App {
         janela: h,
         pintor: Pintor::novo(h)?,

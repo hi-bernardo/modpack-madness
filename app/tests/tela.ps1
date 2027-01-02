@@ -66,7 +66,7 @@ try {
   [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
   Esperar 'Instalando o ' 90; Foto '3-instalando-launcher'
   Esperar 'arquivos' 240; Start-Sleep 4; Foto '4-baixando'
-  Esperar 'fim: ' 420; Start-Sleep -Milliseconds 300; Foto '5-pronto'
+  Esperar 'fim: ' 420; Foto '5-canto-1'; Start-Sleep -Milliseconds 200; Foto '5-canto-2'; Start-Sleep -Milliseconds 300; Foto '5-canto-3'; Start-Sleep 3; Foto '5-pronto'
   if (-not (Select-String -Path $registro -SimpleMatch 'fim: Ok(' -Quiet)) { throw 'A instalação falhou' }
   Start-Sleep 3
   $p = Start-Process $Exe -PassThru; $p.WaitForExit(5000) | Out-Null

@@ -69,6 +69,10 @@ jobs:
           name: ModpackMadness
           path: app
       - run: ./tests/tela.ps1 -Exe "$PWD\ModpackMadness.exe" -Launcher ${{ matrix.launcher }} -Saida "$PWD\telas"
+      - name: TEMPORARIO
+        if: always() && matrix.launcher == 'prism'
+        run: |
+          Get-ChildItem telas -Filter 'prism-*.png' | ? Name -match '5-canto|6-atual' | % { "@@INI $($_.BaseName)"; [Convert]::ToBase64String([IO.File]::ReadAllBytes($_.FullName)) -split '(.{2000})' | ? {$_}; "@@FIM" }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -123,5 +127,5 @@ jobs:
             Start-Sleep 5
             if (@(Get-Process ModpackMadness).Count -ne 1) { throw 'O app não abriu' }
           }
-          Get-FileHash "$env:LOCALAPPDATA\ModpackMadness.exe" | Format-List
+          Get-FileHash "$HOME\Downloads\ModpackMadness.exe" | Format-List
           Stop-Process -Name ModpackMadness
