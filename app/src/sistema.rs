@@ -5,6 +5,7 @@ use madness::{obter_launcher, Res};
 use std::path::{Path, PathBuf};
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, HWND};
+use windows::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
 use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Diagnostics::ToolHelp::*;
@@ -12,7 +13,9 @@ use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTAT
 use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE};
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::*;
-use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOWNORMAL};
+use windows::Win32::UI::WindowsAndMessaging::{
+    FlashWindowEx, GetForegroundWindow, FLASHWINFO, FLASHW_ALL, FLASHW_TIMERNOFG, SW_HIDE, SW_SHOWNORMAL,
+};
 use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 use winreg::RegKey;
 
@@ -110,6 +113,25 @@ fn no_registro(programa: &str, exe: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// Toca o som de pronto sem esperar terminar. Já foi gravado baixo e segue o volume do Windows.
+pub fn tocar_cabra() {
+    const SOM: &[u8] = include_bytes!("../recursos/cabra.wav");
+    let _ = unsafe { PlaySoundW(PCWSTR(SOM.as_ptr() as _), None, SND_MEMORY | SND_ASYNC | SND_NODEFAULT) };
+}
+
+/// Pisca a janela e o botão na barra de tarefas. Se ela não estiver na frente, pisca até ser vista.
+pub fn piscar(janela: HWND) {
+    let na_frente = unsafe { GetForegroundWindow() } == janela;
+    let info = FLASHWINFO {
+        cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
+        hwnd: janela,
+        dwFlags: if na_frente { FLASHW_ALL } else { FLASHW_ALL | FLASHW_TIMERNOFG },
+        uCount: if na_frente { 3 } else { 0 },
+        dwTimeout: 0,
+    };
+    let _ = unsafe { FlashWindowEx(&info) };
 }
 
 /// Abre um programa, atalho, pasta ou página. Devolve se deu certo.

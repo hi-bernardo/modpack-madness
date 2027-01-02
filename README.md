@@ -1,39 +1,67 @@
-## 🛠️ THE-MODPACK-MADNESS
+<div align="center">
 
-Modpack privado para jogar com amigos, em Minecraft 1.21.1 com NeoForge. Roda no **Prism Launcher** e no **SKLauncher**.
+# Modpack Madness
 
-### 🚀 Como instalar
+**Minecraft 1.21.1 · NeoForge · mais de 200 mods · só para os amigos**
 
-1. Aperte <kbd>Win</kbd> + <kbd>R</kbd>, cole o comando abaixo e dê Enter. Ele baixa o app e já abre. O mesmo comando serve para abrir de novo.
+<img src="src/imgs/app.png" width="560" alt="O app Modpack Madness, com a lhama de óculos e o botão Jogar">
 
-   ```powershell
-   powershell "$e=$env:LOCALAPPDATA+'\ModpackMadness.exe';curl.exe -fLo ($e+'.novo') https://github.com/hi-bernardo/modpack-madness/releases/download/app/ModpackMadness.exe;if($?){mv -fo ($e+'.novo') $e};start $e"
-   ```
+</div>
 
-   Se preferir, [baixe o ModpackMadness.exe](https://github.com/hi-bernardo/modpack-madness/releases/download/app/ModpackMadness.exe) e abra. Nesse caso o Windows pode avisar que não conhece o app: clique em "Mais informações" e "Executar assim mesmo".
-2. Escolha o launcher e clique em **Instalar modpack**. Se você não tiver o launcher, o app oferece instalar.
-3. Clique em **Jogar**. Na primeira vez, o launcher pede para entrar com a sua conta.
+## Instalar
 
-Para atualizar, abra o app de novo e clique em **Atualizar modpack**. Ele baixa só o que mudou e não mexe em mundos, teclas e vídeo. Se algo quebrar, use **Reparar**. Se der erro, **Ver registro** mostra o que aconteceu.
+1. Aperte <kbd>Win</kbd> + <kbd>R</kbd>, cole e dê Enter:
 
-Quando sai uma versão nova, o Windows mostra um aviso. O app não fica aberto para isso: o Agendador de Tarefas faz uma consulta rápida a cada 4 horas. Para desligar, clique em **Avisar atualizações** no app.
+```powershell
+powershell "cd ~\Downloads;curl.exe -fLO https://github.com/hi-bernardo/modpack-madness/releases/download/app/ModpackMadness.exe;.\ModpackMadness"
+```
 
-### 📦 Como publicar uma versão do modpack
+2. Escolha o **Prism Launcher** ou o **SKLauncher** e clique em **Instalar modpack**.
+3. Quando a cabra berrar, clique em **Jogar**.
 
-1. Exporte o pacote como `Modpack-Madness.mrpack`. Para testar antes, arraste o arquivo para dentro da janela do app.
-2. Crie uma release com a tag da versão (`v2.0` em diante) e anexe o `.mrpack`. O app de todo mundo passa a mostrar a atualização, e o Discord recebe o aviso. Com `-teste` na tag, como em `v2.1-teste`, a versão aparece no app, mas ninguém é avisado.
+O app fica na pasta Downloads. Ele instala o que faltar: launcher, Java, NeoForge e mods. Se preferir, [baixe direto](https://github.com/hi-bernardo/modpack-madness/releases/download/app/ModpackMadness.exe); se o Windows estranhar, clique em "Mais informações" e "Executar assim mesmo".
 
-O pacote pode ter um `madness.json` na raiz do zip, com os argumentos de Java e a memória conforme a RAM do PC:
+## No dia a dia
+
+| Você quer | No app |
+| --- | --- |
+| Atualizar | **Atualizar modpack**. Baixa só o que mudou; mundos, teclas e vídeo ficam como estão. |
+| Consertar algo quebrado | **Reparar** |
+| Saber o que deu errado | **Ver registro** |
+| Parar de receber avisos | **Avisar atualizações**, no rodapé |
+
+Quando sai uma versão nova, o Windows avisa. O app não fica aberto para isso.
+
+<details>
+<summary><b>Publicar uma versão do modpack</b></summary>
+
+<br>
+
+1. Exporte o pacote como `Modpack-Madness.mrpack`. Para testar antes, arraste o arquivo para a janela do app.
+2. Crie uma release com a tag da versão, como `v2.1`, e anexe o arquivo. O app de todo mundo mostra a atualização e o Discord avisa.
+
+Com `-teste` na tag, como em `v2.1-teste`, a versão aparece no app, mas ninguém é avisado.
+
+O pacote pode levar um `madness.json` na raiz do zip, com os argumentos de Java e a memória conforme a RAM do PC:
 
 ```json
 {
   "java_args": "-XX:+UseG1GC",
-  "memoria_mb": { "ate_8gb": 4096, "ate_16gb": 6144, "acima": 8192 }
+  "memoria_mb": { "ate_8gb": 4096, "ate_16gb": 4608, "acima": 4608 }
 }
 ```
 
-### 🔧 Desenvolvimento
+</details>
 
-O app fica em [`app/`](app), em Rust, com janela nativa do Windows. `cargo test` roda os testes. A cada mudança na `main`, o GitHub Actions compila e troca o `.exe` do link acima.
+<details>
+<summary><b>Mexer no app</b></summary>
+
+<br>
+
+O código fica em [`app/`](app), em Rust, com janela nativa do Windows. `cargo test` roda os testes. A cada mudança na `main`, o GitHub Actions testa, compila e troca o `.exe` do link acima.
+
+O aviso de versão nova é uma tarefa do Agendador do Windows, que faz uma consulta rápida a cada 4 horas e sai.
 
 O `install_madness.ps1` é o instalador do pack antigo (Fabric 1.20.1) e não serve para este.
+
+</details>

@@ -10,6 +10,7 @@ use crate::pintor::{Cor, Lado, Pintor, Ret, LHAMA};
 use crate::sistema;
 use madness::launchers::Launcher;
 use std::collections::HashMap;
+use std::time::Instant;
 
 /// Cada pixel do desenho vira um quadrado de 7, e os 64 dão a altura da janela.
 const PX: f32 = 7.0;
@@ -83,11 +84,24 @@ pub struct Tela {
     barra: f32,
     /// Segundos que restam da onda no colar quando um trabalho termina.
     festa: f32,
+    /// Quando o som da cabra começou.
+    canto: Option<Instant>,
     /// Pixels escuros das lentes dos óculos, por onde passa o reflexo.
     lentes: Vec<(usize, usize)>,
     /// Algum valor ainda está mudando neste quadro.
     movendo: bool,
     dt: f32,
+}
+
+/// Volume de `cabra.wav` a cada 50 ms, de 0 a 9.
+const CANTO: &[u8] = b"0233346884666865665678976876776653300";
+
+/// Quantos pixels a língua estica e quanto a ponta vai para o lado, `t` segundos após o som começar.
+fn lingua(t: f32) -> Option<(usize, i32)> {
+    let volume = f32::from(CANTO.get((t / 0.05) as usize)? - b'0') / 9.0;
+    // O tremor do berro, por cima do volume.
+    let estica = volume * 3.2 + (t * 44.0).sin() * 0.9 * volume;
+    Some((estica.round().clamp(0.0, 4.0) as usize, (t * 22.0).sin().round() as i32))
 }
 
 /// Desaceleração suave de 0 a 1.
@@ -138,6 +152,7 @@ impl Tela {
             modal_v: 0.0,
             barra: 0.0,
             festa: 0.0,
+            canto: None,
             lentes: lentes(),
             movendo: true,
             dt: 0.0,
@@ -152,6 +167,11 @@ impl Tela {
         });
         self.modal_aberto = true;
         self.foco = None;
+    }
+
+    /// A língua mexe enquanto o som toca.
+    pub fn cantar(&mut self) {
+        self.canto = Some(Instant::now());
     }
 
     pub fn festejar(&mut self) {
@@ -248,12 +268,41 @@ impl Tela {
         self.andamento(p, e);
         self.botoes(p, e);
         self.fala(p);
-        self.movendo || e.trabalhando
+        (self.animar && (self.movendo || e.trabalhando)) || self.canto.is_some()
     }
 
-    fn arte(&self, p: &Pintor) {
+    /// Redesenha a ponta da língua mais embaixo, com os pixels do próprio desenho.
+    fn lingua(&mut self, p: &Pintor) {
+        let Some(inicio) = self.canto else { return };
+        let Some((n, lado)) = lingua(inicio.elapsed().as_secs_f32()) else {
+            self.canto = None;
+            return;
+        };
+        self.movendo = true;
+        let linha = |de: usize, para: usize, colunas: std::ops::Range<usize>, dx: i32| {
+            for x in colunas {
+                let c = &LHAMA[(de * 64 + x) * 4..];
+                let cor = Cor(u32::from(c[2]) << 16 | u32::from(c[1]) << 8 | u32::from(c[0]), 1.0);
+                let col = (x - COLUNAS.0) as f32 + dx as f32;
+                p.caixa(Ret(col * PX, para as f32 * PX, PX + 0.3, PX + 0.3), cor);
+            }
+        };
+        if n == 0 {
+            return;
+        }
+        // Na imagem, a linha 39 é o meio da língua, a 40 a ponta e a 41 o contorno.
+        for i in 0..n {
+            linha(39, 40 + i, 30..35, if i > 0 { lado } else { 0 });
+        }
+        let dx = if n > 1 { lado } else { 0 };
+        linha(40, 40 + n, 31..34, dx);
+        linha(41, 41 + n, 31..34, dx);
+    }
+
+    fn arte(&mut self, p: &Pintor) {
         let de = Ret(COLUNAS.0 as f32, 0.0, (COLUNAS.1 - COLUNAS.0) as f32, 64.0);
         p.lhama(de, Ret(0.0, 0.0, ARTE, ALTURA));
+        self.lingua(p);
         // Um reflexo cruza os óculos ao abrir e quando algo termina.
         let passo = if self.festa > 0.0 { 1.6 - self.festa } else { self.relogio - 0.5 } * 40.0;
         let passo = passo as i32;

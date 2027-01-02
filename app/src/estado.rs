@@ -188,6 +188,11 @@ impl Estado {
         self.consulta.as_ref()?.as_ref().ok()?.pacote.as_ref()
     }
 
+    /// O GitHub confirmou que não há app mais novo que este.
+    pub fn app_em_dia(&self) -> bool {
+        !self.app_velho && matches!(&self.consulta, Some(Ok(p)) if p.app.is_some())
+    }
+
     pub fn tem_modpack(&self) -> bool {
         self.situacao.iter().any(|s| s.versao.is_some())
     }

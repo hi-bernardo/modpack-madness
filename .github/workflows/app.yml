@@ -123,5 +123,5 @@ jobs:
             Start-Sleep 5
             if (@(Get-Process ModpackMadness).Count -ne 1) { throw 'O app não abriu' }
           }
-          Get-FileHash "$env:LOCALAPPDATA\ModpackMadness.exe" | Format-List
+          Get-FileHash "$HOME\Downloads\ModpackMadness.exe" | Format-List
           Stop-Process -Name ModpackMadness

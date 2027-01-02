@@ -3,6 +3,8 @@ param([string]$Exe, [string]$Saida)
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force $Saida | Out-Null
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+# O aviso usa uma cópia do app que não depende de onde ele foi baixado.
+$fixa = "$env:LOCALAPPDATA\ModpackMadness\ModpackMadness.exe"
 $dir = "$env:TEMP\aviso & teste"; New-Item -ItemType Directory -Force $dir | Out-Null
 $eu = "$dir\ModpackMadness.exe"; Copy-Item $Exe $eu
 $jogo = "$env:APPDATA\PrismLauncher\instances\ModpackMadness-NeoForge"
@@ -21,7 +23,7 @@ function Foto($nome) {
 }
 function Tarefa { Get-ScheduledTask ModpackMadness -ErrorAction Ignore }
 function Verificar {
-  $p = Start-Process $eu -ArgumentList '--verificar' -PassThru
+  $p = Start-Process $fixa -ArgumentList '--verificar' -PassThru
   if (-not $p.WaitForExit(60000)) { throw 'A verificação não terminou' }
 }
 function Avisos {
@@ -36,6 +38,8 @@ try {
   if (-not (Tarefa)) { throw 'Não agendou' }
   Start-Sleep 2; Foto 'aviso-ligado'
   Stop-Process -Id $app.Id; $app.WaitForExit()
+  if ((Tarefa).Actions[0].Execute.Trim('"') -ne $fixa) { throw 'A tarefa não usa a cópia fixa' }
+  Remove-Item $eu
 
   # Pelo Agendador, com o GitHub de verdade.
   Start-ScheduledTask ModpackMadness; Start-Sleep 2

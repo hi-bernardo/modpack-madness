@@ -51,9 +51,24 @@ fn schtasks(args: &[&str]) -> Res<()> {
     if r.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&r.stderr).trim().to_string()) }
 }
 
-/// Agenda a verificação para este executável, se ainda não estiver agendada.
-fn agendar() -> Res<()> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?.to_string_lossy().into_owned();
+/// Cópia do app num lugar fixo, para o aviso funcionar mesmo se o jogador apagar ou
+/// mover o que ele baixou. Só é trocada por um app que se sabe ser o mais novo.
+fn copia_fixa(em_dia: bool) -> Res<PathBuf> {
+    let fixa = sistema::pasta_do_app().join("ModpackMadness.exe");
+    let eu = std::env::current_exe().map_err(|e| e.to_string())?;
+    let sou_ela = matches!((eu.canonicalize(), fixa.canonicalize()), (Ok(a), Ok(b)) if a == b);
+    if !sou_ela && (em_dia || !fixa.is_file()) {
+        let novo = std::fs::read(&eu).map_err(|e| e.to_string())?;
+        if std::fs::read(&fixa).ok().as_ref() != Some(&novo) {
+            gravar_arquivo(&fixa, &novo)?;
+        }
+    }
+    Ok(fixa)
+}
+
+/// Agenda a verificação, se ainda não estiver agendada.
+fn agendar(em_dia: bool) -> Res<()> {
+    let exe = copia_fixa(em_dia)?.to_string_lossy().into_owned();
     if ler()["exe"] == exe.as_str() {
         return Ok(());
     }
@@ -96,20 +111,20 @@ fn desfazer() -> Res<()> {
 }
 
 /// Deixa o Windows de acordo com a escolha do jogador. Falhar não atrapalha o resto do app.
-pub fn preparar() {
-    std::thread::spawn(|| {
+pub fn preparar(em_dia: bool) {
+    std::thread::spawn(move || {
         let _vez = VEZ.lock().unwrap_or_else(|e| e.into_inner());
-        if let Err(e) = if ligado() { agendar() } else { desfazer() } {
+        if let Err(e) = if ligado() { agendar(em_dia) } else { desfazer() } {
             registrar(&format!("aviso: {e}"));
         }
     });
 }
 
-pub fn ligar(sim: bool) {
+pub fn ligar(sim: bool, em_dia: bool) {
     if let Err(e) = anotar("desligado", json!(!sim)) {
         registrar(&format!("aviso: {e}"));
     }
-    preparar();
+    preparar(em_dia);
 }
 
 fn mostrar(tag: &str) -> windows::core::Result<()> {
