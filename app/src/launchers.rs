@@ -1,6 +1,6 @@
 //! Cria a instância no Prism Launcher e o perfil no SKLauncher.
 
-use crate::instalar::{self, gravar_arquivo};
+use crate::instalar::{self, gravar_arquivo, Manifesto};
 use crate::pacote::{self, Pacote, Versao};
 use crate::rede::{Hash, Rede};
 use crate::{erro_arquivo, java, Progresso, Res};
@@ -112,20 +112,27 @@ impl Trabalho<'_> {
         if self.launcher == Launcher::Sk {
             self.instalar_neoforge(&pacote, &javaw, &temp)?;
         }
+        let padrao = Manifesto::ler(&jogo).map(|m| {
+            // A v2.0-teste não anotava a memória. Estes são os valores dela.
+            m.memoria.unwrap_or(if self.ram_mb <= 8_192 { 4096 } else { 6144 })
+        });
         instalar::aplicar(self.rede, &mut zip, &pacote, &versao, &jogo, self.reparar, self.prog)?;
 
         self.prog.etapa("Configurando o launcher…", 0);
         let mb = memoria(&pacote, self.ram_mb);
         match self.launcher {
-            Launcher::Prism => self.configurar_prism(&pacote, &javaw, mb)?,
-            Launcher::Sk => self.configurar_sk(&pacote, &javaw, mb)?,
+            Launcher::Prism => self.configurar_prism(&pacote, &javaw, mb, padrao)?,
+            Launcher::Sk => self.configurar_sk(&pacote, &javaw, mb, padrao)?,
+        }
+        if let Some(m) = Manifesto::ler(&jogo) {
+            Manifesto { memoria: Some(mb), ..m }.gravar(&jogo)?;
         }
         drop(zip);
         let _ = fs::remove_file(&baixado);
         Ok(versao)
     }
 
-    fn configurar_prism(&self, p: &Pacote, javaw: &Path, mb: u64) -> Res<()> {
+    fn configurar_prism(&self, p: &Pacote, javaw: &Path, mb: u64, padrao: Option<u64>) -> Res<()> {
         let dir = self.launcher.instancia(self.dados);
         let comp = json!({"formatVersion": 1, "components": [
             {"uid": "net.minecraft", "version": p.minecraft, "important": true},
@@ -151,8 +158,9 @@ impl Trabalho<'_> {
             ("OverrideJavaArgs", "true".into()),
             ("JvmArgs", p.java_args.clone()),
         ];
-        // Depois da primeira vez, a memória é escolha do jogador.
-        if existente.is_none() || self.reparar {
+        // A memória acompanha o pacote até o jogador escolher outra.
+        let atual = existente.iter().flat_map(|t| t.lines()).find_map(|l| l.strip_prefix("MaxMemAlloc=")?.parse().ok());
+        if existente.is_none() || self.reparar || (padrao.is_some() && atual == padrao) {
             chaves.push(("OverrideMemory", "true".into()));
             chaves.push(("MinMemAlloc", "1024".into()));
             chaves.push(("MaxMemAlloc", mb.to_string()));
@@ -200,7 +208,7 @@ impl Trabalho<'_> {
         Ok(())
     }
 
-    fn configurar_sk(&self, p: &Pacote, javaw: &Path, mb: u64) -> Res<()> {
+    fn configurar_sk(&self, p: &Pacote, javaw: &Path, mb: u64, padrao: Option<u64>) -> Res<()> {
         let arq = self.dados.join("launcher_profiles.json");
         let mut raiz = match ler_json(&arq) {
             Some(v) if v.is_object() => v,
@@ -217,7 +225,7 @@ impl Trabalho<'_> {
         let perfil = &mut raiz["profiles"][INSTANCIA];
         if !perfil.is_object() {
             *perfil = json!({"created": agora, "icon": "Grass", "memoryMax": mb});
-        } else if self.reparar {
+        } else if self.reparar || (padrao.is_some() && perfil["memoryMax"].as_u64() == padrao) {
             perfil["memoryMax"] = mb.into();
         }
         let mb = perfil["memoryMax"].as_u64().unwrap_or(mb);
