@@ -66,7 +66,7 @@ try {
   [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
   Esperar 'Instalando o ' 90; Foto '3-instalando-launcher'
   Esperar 'arquivos' 240; Start-Sleep 4; Foto '4-baixando'
-  Esperar 'fim: ' 420; Foto '5-canto-1'; Start-Sleep -Milliseconds 200; Foto '5-canto-2'; Start-Sleep -Milliseconds 300; Foto '5-canto-3'; Start-Sleep 3; Foto '5-pronto'
+  Esperar 'fim: ' 420; Start-Sleep -Milliseconds 300; Foto '5-pronto'
   if (-not (Select-String -Path $registro -SimpleMatch 'fim: Ok(' -Quiet)) { throw 'A instalação falhou' }
   Start-Sleep 3
   $p = Start-Process $Exe -PassThru; $p.WaitForExit(5000) | Out-Null
@@ -75,11 +75,13 @@ try {
   "CPU com a janela em foco: {0:P1} de um núcleo; memória {1:N0} MB" -f (($app.TotalProcessorTime - $cpu).TotalSeconds / 5), ($app.PrivateMemorySize64 / 1MB)
   # O pacote do teste é velho perto do publicado: primeiro atualiza, depois joga.
   Clicar 400 370
-  foreach ($n in 1..240) {
+  foreach ($n in 1..960) {
     if ($app.HasExited -or @(Select-String -Path $registro -SimpleMatch 'fim: ').Count -gt 1) { break }
-    if ($n -gt 10 -and @(Select-String -Path $registro -SimpleMatch 'instalar: ').Count -lt 2) { break }
-    Start-Sleep 1
+    if ($n -gt 40 -and @(Select-String -Path $registro -SimpleMatch 'instalar: ').Count -lt 2) { break }
+    Start-Sleep -Milliseconds 250
   }
+  # Agora está pronto para jogar: a lhama canta.
+  foreach ($n in 1..4) { if (-not $app.HasExited) { Foto "6-canto-$n"; Start-Sleep -Milliseconds 200 } }
   if (-not $app.HasExited) { Start-Sleep 3; Foto '6-atualizado'; Clicar 400 370 }
   if (-not $app.WaitForExit(15000)) { Foto 'travado'; throw 'O app não fechou ao jogar' }
   Start-Sleep 20; Foto '7-launcher'

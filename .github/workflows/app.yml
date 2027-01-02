@@ -46,6 +46,23 @@ jobs:
           cargo build --locked
           ./tests/atualiza.ps1 -Exe target/debug/modpack-madness.exe -Saida "$PWD\telas"
       - run: ./tests/aviso.ps1 -Exe "$PWD\target\debug\modpack-madness.exe" -Saida "$PWD\telas"
+      - name: TEMPORARIO retrato
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $d = "$env:TEMP\retrato"; mkdir $d | Out-Null; $eu = "$PWD\target\debug\modpack-madness.exe"
+          $p = "$env:APPDATA\PrismLauncher"; mkdir "$p\instances\ModpackMadness-NeoForge\.minecraft" -Force | Out-Null
+          Set-Content "$p\prismlauncher.exe" x
+          '{"versao":"v2.0","arquivos":{}}' | Set-Content "$p\instances\ModpackMadness-NeoForge\.minecraft\.madness.json" -Encoding ascii
+          $h = (Get-FileHash $eu).Hash.ToLower()
+          "[{`"tag_name`":`"v2.0`",`"assets`":[{`"name`":`"a.mrpack`",`"size`":1,`"browser_download_url`":`"x`"}]},{`"tag_name`":`"app`",`"assets`":[{`"name`":`"ModpackMadness.exe`",`"size`":1,`"digest`":`"sha256:$h`",`"browser_download_url`":`"x`"}]}]" | Set-Content "$d\api.json" -Encoding ascii
+          $s = Start-Process python -ArgumentList '-m','http.server','8767','--bind','127.0.0.1','--directory',$d -PassThru -WindowStyle Hidden
+          foreach ($n in 1..30) { try { Invoke-WebRequest "http://127.0.0.1:8767/api.json" -TimeoutSec 5 | Out-Null; break } catch { Start-Sleep 1 } }
+          $env:MADNESS_API = 'http://127.0.0.1:8767/api.json'
+          $a = Start-Process $eu -PassThru; Start-Sleep 6
+          $i = New-Object System.Drawing.Bitmap 1024, 768; [System.Drawing.Graphics]::FromImage($i).CopyFromScreen(0, 0, 0, 0, $i.Size)
+          $m = New-Object IO.MemoryStream; $i.Save($m, [Drawing.Imaging.ImageFormat]::Png)
+          "@@INI retrato"; [Convert]::ToBase64String($m.ToArray()) -split '(.{2000})' | ? {$_}; "@@FIM"
+          Stop-Process $a, $s
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -72,7 +89,7 @@ jobs:
       - name: TEMPORARIO
         if: always() && matrix.launcher == 'prism'
         run: |
-          Get-ChildItem telas -Filter 'prism-*.png' | ? Name -match '5-canto|6-atual' | % { "@@INI $($_.BaseName)"; [Convert]::ToBase64String([IO.File]::ReadAllBytes($_.FullName)) -split '(.{2000})' | ? {$_}; "@@FIM" }
+          Get-ChildItem telas -Filter 'prism-*.png' | ? Name -match '6-canto' | % { "@@INI $($_.BaseName)"; [Convert]::ToBase64String([IO.File]::ReadAllBytes($_.FullName)) -split '(.{2000})' | ? {$_}; "@@FIM" }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
